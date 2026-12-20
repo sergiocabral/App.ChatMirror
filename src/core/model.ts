@@ -29,6 +29,7 @@ export type Message = {
   at: number;
   from: string;
   mine: boolean;
+  senderId?: string;
   text: string;
   replyTo?: string;
   media?: Attachment;
@@ -51,6 +52,8 @@ export type FileInput = { path: string; name: string; mime: string };
 export type Outgoing = { chat: Chat; text: string; attachment?: FileInput; reply?: Message };
 export type Hooks = {
   ready: (identity: string) => void;
+  anchors: () => Message[];
+  get: (chat: string, id: string) => Message | undefined;
   status: (status: string) => void;
   gap: (message: string) => void;
   stopped: (loggedOut: boolean) => void;

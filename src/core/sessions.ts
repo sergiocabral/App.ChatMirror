@@ -1,0 +1,336 @@
+import path from 'node:path';
+import fs from 'node:fs';
+import {
+  check,
+  dayMs,
+  PublicError,
+  safeError,
+  type Account,
+  type Client,
+  type Factory,
+  type Hooks,
+  type Message,
+  type Pair,
+} from './model.ts';
+import { directory, free, home, privateDir, sessionDir } from './disk.ts';
+import { Mirror, record, type Row } from '../modules/mirror.ts';
+import type { Store } from './store.ts';
+
+const factory: Factory = async (a, d, h) =>
+  a.provider === 'telegram'
+    ? new (await import('../providers/telegram.ts')).Telegram(d, h)
+    : new (await import('../providers/whatsapp.ts')).WhatsApp(d, h, a.days === 0);
+
+type Running = {
+  client?: Client;
+  status: string;
+  ready: boolean;
+  busy: boolean;
+  syncing: boolean;
+  count: number;
+  stopping?: boolean;
+  reject?: (e: Error) => void;
+};
+
+export class Sessions {
+  s: Store;
+  m: Mirror;
+  clients = new Map<string, Running>();
+  retry = new Map<string, NodeJS.Timeout>();
+  attempts = new Map<string, number>();
+  states = new Map<string, string>();
+  factory: Factory;
+  timer?: NodeJS.Timeout;
+  closing = false;
+  constructor(store: Store, create: Factory = factory) {
+    this.s = store;
+    this.m = new Mirror(store);
+    this.factory = create;
+  }
+  boot() {
+    this.timer = setInterval(() => this.tick(), 500);
+    for (const a of this.s.accounts()) if (a.active === 1 && !a.paused) void this.connect(a).catch(() => {});
+  }
+  status(a: Account) {
+    return {
+      id: a.id,
+      provider: a.provider,
+      status: a.paused
+        ? 'paused'
+        : this.clients.get(a.id)?.status ||
+          this.states.get(a.id) ||
+          (a.active === -1 ? 'files only' : 'offline'),
+      days: a.days,
+      quota: a.quota,
+      since: a.since ? new Date(a.since).toISOString() : 'all',
+      last: a.last ? new Date(a.last).toISOString() : null,
+      issue: a.gap,
+      syncing: !!this.clients.get(a.id)?.syncing,
+      ...this.s.usage(a.id),
+    };
+  }
+  tick() {
+    for (const a of this.s.accounts()) {
+      if (a.active < 0 || !a.identity) continue;
+      const entry = this.clients.get(a.id);
+      if (a.paused) {
+        if (entry) void this.stop(a, false);
+        continue;
+      }
+      try {
+        this.m.flush(a);
+        if (!entry?.client || !entry.ready || entry.busy || this.s.account(a.id).paused) continue;
+        entry.busy = true;
+        void this.m
+          .fetchOne(a, entry.client, () => this.live(a, entry) && !this.s.account(a.id).paused)
+          .catch(() => {
+            if (this.live(a, entry)) this.m.gap(a, 'Attachment transfer failed. Check storage and resume.');
+          })
+          .finally(() => {
+            entry.busy = false;
+          });
+      } catch {
+        this.m.gap(a, 'Cannot update mirror. Check path and permissions.');
+      }
+    }
+  }
+  live(a: Account, r: Running) {
+    return !this.closing && this.clients.get(a.id) === r && !r.stopping;
+  }
+  client(a: Account) {
+    const r = this.clients.get(a.id);
+    check(r?.ready && r.client && !r.stopping && !a.paused, 'Account is offline or paused.');
+    return r.client;
+  }
+  async stop(a: Account, logout: boolean) {
+    clearTimeout(this.retry.get(a.id));
+    this.retry.delete(a.id);
+    const r = this.clients.get(a.id);
+    if (!r) return false;
+    r.stopping = true;
+    this.clients.delete(a.id);
+    r.reject?.(new PublicError('Session closed.'));
+    try {
+      await r.client?.close(logout);
+      return !!r.client;
+    } catch {
+      return false;
+    }
+  }
+  async remove(a: Account, files: boolean) {
+    check(a.active !== -1, 'Archive already detached.');
+    if (a.identity) this.m.flush(a, -1, true);
+    this.s.run('UPDATE accounts SET active=0,paused=0 WHERE id=?', a.id);
+    const loggedOut = await this.stop(a, true);
+    fs.rmSync(sessionDir(a.id), { recursive: true, force: true });
+    this.states.delete(a.id);
+    if (files && a.identity) this.m.detach(a);
+    if (!a.identity) this.s.run('DELETE FROM accounts WHERE id=?', a.id);
+    return {
+      id: a.id,
+      retained: files ? 'files' : 'offline',
+      loggedOut,
+      notice: loggedOut ? undefined : 'Local credentials removed. Check the linked device in the provider.',
+    };
+  }
+  async pause(a: Account) {
+    check(a.active === 1, 'Account is offline.');
+    this.s.run('UPDATE accounts SET paused=1 WHERE id=?', a.id);
+    await this.stop(a, false);
+  }
+  async resume(a: Account, days?: number) {
+    check(a.active === 1, 'Reconnect in the local menu.');
+    const since =
+      days === undefined ? a.since : days === 0 ? 0 : Math.min(a.since, Date.now() - days * dayMs);
+    this.s.run(
+      "UPDATE accounts SET paused=0,gap='',since=?,days=? WHERE id=?",
+      since,
+      days === undefined ? a.days : since === 0 ? 0 : Math.max(a.days, days),
+      a.id,
+    );
+    this.s.run("UPDATE messages SET download='pending' WHERE account=? AND download='failed'", a.id);
+    const fresh = this.s.account(a.id);
+    if (this.clients.has(a.id)) {
+      const r = this.clients.get(a.id)!;
+      check(r.ready && !r.syncing, 'Account is still connecting or importing.');
+      this.sync(fresh, r, since);
+    } else void this.connect(fresh).catch(() => {});
+  }
+  sync(a: Account, r: Running, since: number) {
+    if (!r.client || r.syncing || !this.live(a, r)) return;
+    r.syncing = true;
+    void r.client
+      .history(since)
+      .then(() => {
+        if (this.live(a, r) && !this.s.account(a.id).paused)
+          this.s.run('UPDATE accounts SET last=? WHERE id=?', Date.now(), a.id);
+      })
+      .catch(() => {
+        if (this.live(a, r) && !this.s.account(a.id).paused)
+          this.m.gap(a, 'History incomplete. Use sync resume to retry.');
+      })
+      .finally(() => {
+        r.syncing = false;
+      });
+  }
+  async connect(account: Account, pair?: Pair) {
+    let a = account;
+    check(!this.clients.has(a.id) && !this.closing, 'Account already connected or connecting.');
+    clearTimeout(this.retry.get(a.id));
+    this.retry.delete(a.id);
+    const dir = privateDir(sessionDir(a.id));
+    const r: Running = { status: 'connecting', ready: false, syncing: false, busy: false, count: 0 };
+    this.clients.set(a.id, r);
+    const live = () => this.live(a, r);
+    const active = () => live() && r.ready && !this.s.account(a.id).paused;
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    // A socket can fail before start() settles.
+    void promise.catch(() => {});
+    r.reject = reject;
+    const timeout = setTimeout(
+      () => reject(new PublicError('Pairing or connection timed out.')),
+      pair ? 300000 : 90000,
+    );
+    const hooks: Hooks = {
+      ready: (identity) => {
+        if (!live()) return;
+        try {
+          check(
+            identity && (!a.identity || identity === a.identity),
+            'Identity differs from the saved account.',
+          );
+          const conflict = this.s.one<{ id: string }>(
+            'SELECT id FROM accounts WHERE provider=? AND identity=? AND id<>?',
+            a.provider,
+            identity,
+            a.id,
+          );
+          check(!conflict, 'Already registered. Use reconnect on the original alias.');
+          a = { ...a, identity };
+          this.m.verify(a);
+          if (a.active === -1) this.m.reindex(a);
+          this.s.run('UPDATE accounts SET identity=?,active=1,paused=0 WHERE id=?', identity, a.id);
+          a = this.s.account(a.id);
+          r.status = 'connected';
+          r.ready = true;
+          this.attempts.delete(a.id);
+          this.states.delete(a.id);
+          resolve();
+        } catch (e) {
+          reject(e);
+          throw e;
+        }
+      },
+      status: (status) => {
+        if (live()) r.status = status;
+      },
+      gap: (text) => {
+        if (live()) this.m.gap(a, text);
+      },
+      stopped: (loggedOut) => {
+        if (!live()) return;
+        if (!r.ready) {
+          reject(new PublicError(loggedOut ? 'Reconnect in the local menu.' : 'Connection failed.'));
+          return;
+        }
+        void this.stop(a, false).then(() => this.disconnected(a, loggedOut));
+      },
+      contacts: (chats) => {
+        if (active())
+          this.s.tx(() => {
+            for (const c of chats) if (c.id) this.m.contact(a, c);
+          });
+      },
+      receive: async (m, history) => {
+        if (!active()) throw new PublicError('Sync paused.');
+        if (++r.count % 32 === 1) {
+          if (free(home()) < this.s.settings.reserveBytes || !this.m.canWrite(a, 0)) {
+            this.m.low(a);
+            throw new PublicError('Insufficient space.');
+          }
+        }
+        this.m.ingest(this.s.account(a.id), m, history);
+        if (r.count % 64 === 0) {
+          this.m.flush(a, 4);
+          await new Promise<void>((ok) => setImmediate(ok));
+        }
+      },
+      get: (chat, id) => {
+        if (!active()) return;
+        const row = this.m.row(a, chat, id);
+        return row ? record(row) : undefined;
+      },
+      anchors: () =>
+        active()
+          ? this.s.all<Row>('SELECT *,min(at) FROM messages WHERE account=? GROUP BY chat', a.id).map(record)
+          : [],
+      deleted: (chat, ids) => {
+        if (active()) this.m.deleted(a, chat, ids);
+      },
+      edit: (chat, id, text, at) => {
+        if (active()) this.m.edit(a, chat, id, text, at);
+      },
+    };
+    try {
+      r.client = await this.factory(a, dir, hooks);
+      if (!live()) {
+        await r.client.close(false);
+        return;
+      }
+      void r.client.start(pair).catch(reject);
+      await promise;
+      if (live())
+        this.sync(
+          a,
+          r,
+          a.last && a.provider === 'telegram' && !a.gap ? Math.max(a.since, a.last - dayMs) : a.since,
+        );
+    } catch (error) {
+      if (live()) {
+        await this.stop(a, !!pair);
+        if (pair) {
+          fs.rmSync(dir, { force: true, recursive: true });
+          if (!account.identity) this.s.run('DELETE FROM accounts WHERE id=? AND identity=?', a.id, '');
+        } else this.disconnected(a, error instanceof PublicError);
+      }
+      throw new PublicError(safeError(error));
+    } finally {
+      clearTimeout(timeout);
+      r.reject = undefined;
+    }
+  }
+  disconnected(a: Account, loggedOut: boolean) {
+    if (this.closing || this.clients.has(a.id)) return;
+    this.states.set(a.id, loggedOut ? 'login required' : 'retrying');
+    if (loggedOut) return;
+    const attempt = (this.attempts.get(a.id) || 0) + 1;
+    this.attempts.set(a.id, attempt);
+    this.retry.set(
+      a.id,
+      setTimeout(
+        () => {
+          if (this.closing) return;
+          const fresh = this.s.accounts().find((x) => x.id === a.id);
+          if (fresh?.active === 1 && !fresh.paused) void this.connect(fresh).catch(() => {});
+        },
+        Math.min(120000, 2000 * 2 ** Math.min(attempt, 6)),
+      ),
+    );
+  }
+  async shutdown() {
+    this.closing = true;
+    clearInterval(this.timer);
+    for (const timeout of this.retry.values()) clearTimeout(timeout);
+    await Promise.all(
+      this.s.accounts().map(async (a) => {
+        await this.stop(a, false);
+        if (a.identity && a.active !== -1 && !a.paused)
+          try {
+            this.m.flush(a, -1);
+          } catch {
+            this.m.gap(a, 'Pending mirror writes. Check disk on next start.');
+          }
+      }),
+    );
+  }
+}

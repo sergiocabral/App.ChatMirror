@@ -1,0 +1,318 @@
+import path from 'node:path';
+import { pino } from 'pino';
+import qr from 'qrcode-terminal';
+import {
+  makeWASocket,
+  useSqliteAuthState,
+  DisconnectReason,
+  downloadMediaMessage,
+  normalizeMessageContent,
+  proto,
+  jidNormalizedUser,
+  Browsers,
+  type WAMessage,
+  type AnyMessageContent,
+  type WAMessageKey,
+  type WASocket,
+} from '@whiskeysockets/baileys';
+import {
+  check,
+  wait,
+  type Chat,
+  type Client,
+  type Hooks,
+  type Message,
+  type Outgoing,
+  type Pair,
+} from '../core/model.ts';
+
+const logger = pino({ level: 'silent' });
+const direct = (jid: string) => jid.endsWith('@s.whatsapp.net');
+function contact(id: string, name?: string | null): Chat {
+  return {
+    id,
+    name: name || id,
+    phone: direct(id) ? id.split('@')[0] : undefined,
+    kind: id.endsWith('@g.us') ? 'group' : id.endsWith('@newsletter') ? 'channel' : 'user',
+  };
+}
+const key = (m: Message): WAMessageKey => ({
+  id: m.id,
+  remoteJid: m.chat.id,
+  fromMe: m.mine,
+  participant: m.senderId,
+});
+const bodyText = (m: proto.IMessage) =>
+  m.conversation ??
+  m.extendedTextMessage?.text ??
+  m.imageMessage?.caption ??
+  m.videoMessage?.caption ??
+  m.documentMessage?.caption ??
+  '';
+export function whatsappMessage(raw: WAMessage): Message | undefined {
+  const k = raw.key,
+    original = raw.message;
+  if (!k?.id || !k.remoteJid || k.remoteJid === 'status@broadcast' || !original) return;
+  if (
+    original.ephemeralMessage ||
+    original.viewOnceMessage ||
+    original.viewOnceMessageV2 ||
+    original.viewOnceMessageV2Extension ||
+    original.protocolMessage ||
+    original.editedMessage
+  )
+    return;
+  const b = normalizeMessageContent(original);
+  if (!b) return;
+  const file = b.imageMessage || b.audioMessage || b.videoMessage || b.documentMessage || b.stickerMessage;
+  const ctx = (file || b.extendedTextMessage)?.contextInfo;
+  if (ctx?.expiration || (file && 'viewOnce' in file && file.viewOnce)) return;
+  const m: Message = {
+    id: k.id,
+    chat: contact(k.remoteJid),
+    at: Number(raw.messageTimestamp) * 1000,
+    mine: !!k.fromMe,
+    from: k.fromMe ? 'Me' : raw.pushName || k.participant || k.remoteJid,
+    senderId: k.participant || undefined,
+    text: bodyText(b),
+    replyTo: ctx?.stanzaId || undefined,
+  };
+  if (file) {
+    const type = b.imageMessage
+      ? 'imageMessage'
+      : b.videoMessage
+        ? 'videoMessage'
+        : b.audioMessage
+          ? 'audioMessage'
+          : b.stickerMessage
+            ? 'stickerMessage'
+            : 'documentMessage';
+    const mime = file.mimetype || 'application/octet-stream';
+    const name = b.documentMessage?.fileName || `${k.id}.${mime.split('/')[1]?.split(';')[0] || 'bin'}`;
+    m.media = { name, mime, size: Number(file.fileLength) || undefined };
+    // Keep just the download material privately, excluding quoted messages, captions and thumbnails.
+    const { url, directPath, mediaKey, fileSha256, fileEncSha256, fileLength } = file;
+    m.pointer = Buffer.from(
+      proto.WebMessageInfo.encode({
+        key: k,
+        message: {
+          [type]: { url, directPath, mediaKey, fileSha256, fileEncSha256, fileLength, mimetype: mime },
+        },
+      }).finish(),
+    ).toString('base64');
+  }
+  if (!m.text && !m.media) {
+    if (b.reactionMessage || b.senderKeyDistributionMessage) return;
+    m.text = '[' + (Object.keys(b).find((k) => k.endsWith('Message')) || 'message') + ']';
+  }
+  return m;
+}
+
+export class WhatsApp implements Client {
+  hooks: Hooks;
+  dir: string;
+  socket?: WASocket;
+  db?: Awaited<ReturnType<typeof useSqliteAuthState>>;
+  closed = false;
+  connected = false;
+  all: boolean;
+  tail = Promise.resolve();
+  constructor(dir: string, hooks: Hooks, all = false) {
+    this.dir = dir;
+    this.hooks = hooks;
+    this.all = all;
+  }
+  async start(pair?: Pair) {
+    this.db = await useSqliteAuthState({ dbPath: path.join(this.dir, 'auth.sqlite'), driver: 'node:sqlite' });
+    if (this.closed) {
+      this.db.close();
+      return;
+    }
+    const auth = this.db;
+    const sock = (this.socket = makeWASocket({
+      auth: auth.state,
+      logger,
+      markOnlineOnConnect: false,
+      browser: Browsers.macOS('Desktop'),
+      syncFullHistory: this.all,
+      getMessage: async (k) => {
+        const m = this.hooks.get(k.remoteJid || '', k.id || '');
+        return m?.text ? { conversation: m.text } : undefined;
+      },
+    }));
+    const current = () => !this.closed && sock === this.socket;
+    sock.ev.on('creds.update', () => {
+      if (current()) void auth.saveCreds().catch(() => this.hooks.gap('WhatsApp session save failed.'));
+    });
+    let pairing = false;
+    sock.ev.on('connection.update', async (ev) => {
+      if (!current()) return;
+      try {
+        if (ev.qr && !auth.state.creds.registered) {
+          if (!pair) {
+            this.hooks.stopped(true);
+            return;
+          }
+          if (pair.phone) {
+            if (!pairing) {
+              pairing = true;
+              const code = await sock.requestPairingCode(pair.phone.replace(/^\+/, ''));
+              pair.show('Pairing code: ' + code);
+            }
+          } else
+            qr.generate(ev.qr, { small: true }, (text) =>
+              pair.show('Linked devices > Link a device\n' + text),
+            );
+        }
+        if (ev.connection === 'open') {
+          this.hooks.ready(jidNormalizedUser(sock.user!.id));
+          this.connected = true;
+        }
+        if (ev.connection === 'close') {
+          const code = (ev.lastDisconnect?.error as { output?: { statusCode: number } })?.output?.statusCode;
+          this.connected = false;
+          if (code === DisconnectReason.restartRequired) {
+            await auth.saveCreds();
+            auth.close();
+            this.db = undefined;
+            if (current()) await this.start(pair);
+          } else this.hooks.stopped([401, 403, 411, 440, 500].includes(code || 0));
+        }
+      } catch {
+        if (current()) this.hooks.stopped(true);
+      }
+    });
+    const consume = (messages: WAMessage[], history: boolean) => {
+      this.tail = this.tail
+        .then(async () => {
+          for (const raw of messages) {
+            if (!current()) break;
+            const m = whatsappMessage(raw);
+            if (m) await this.hooks.receive(m, history);
+          }
+        })
+        .catch(() => {
+          if (current()) this.hooks.gap('WhatsApp import interrupted. Resume to reconcile.');
+        });
+    };
+    sock.ev.on('messaging-history.set', ({ messages, contacts, chats }) => {
+      if (!current()) return;
+      this.hooks.contacts([
+        ...contacts.map((c) => contact(c.id, c.name || c.notify)),
+        ...chats.filter((c) => c.id).map((c) => contact(c.id!, c.name)),
+      ]);
+      consume(messages, true);
+    });
+    sock.ev.on('messaging-history.status', (s) => {
+      if (current() && s.status === 'paused')
+        this.hooks.gap('Phone history stalled. Retry when the phone is online.');
+    });
+    sock.ev.on('contacts.upsert', (contacts) => {
+      if (current()) this.hooks.contacts(contacts.map((c) => contact(c.id, c.name || c.notify)));
+    });
+    sock.ev.on('chats.upsert', (chats) => {
+      if (current()) this.hooks.contacts(chats.filter((c) => c.id).map((c) => contact(c.id!, c.name)));
+    });
+    sock.ev.on('messages.upsert', (e) => {
+      if (current()) consume(e.messages, e.type === 'append');
+    });
+    sock.ev.on('messages.update', (updates) => {
+      if (!current()) return;
+      for (const { key: k, update } of updates) {
+        if (!k.id || !k.remoteJid) continue;
+        if (update.messageStubType === proto.WebMessageInfo.StubType.REVOKE)
+          this.hooks.deleted(k.remoteJid, [k.id]);
+        const edit = update.message?.editedMessage?.message;
+        if (edit)
+          this.hooks.edit(
+            k.remoteJid,
+            k.id,
+            bodyText(edit),
+            Number(update.messageTimestamp) * 1000 || Date.now(),
+          );
+      }
+    });
+    sock.ev.on('messages.delete', (ev) => {
+      if (current() && 'keys' in ev)
+        for (const k of ev.keys) if (k.remoteJid && k.id) this.hooks.deleted(k.remoteJid, [k.id]);
+    });
+  }
+  async history(since: number) {
+    if (!this.connected) return;
+    // Give the initial phone sync time to deliver anchors. Never claim completeness after an empty page.
+    await wait(2000);
+    if (this.closed) return;
+    await this.tail;
+    const socket = this.socket!;
+    const anchors = this.hooks.anchors().filter((m) => m.at > since && !m.chat.id.endsWith('@newsletter'));
+    for (const anchor of anchors) {
+      let start = anchor;
+      while (!this.closed && this.connected && start.at > since) {
+        try {
+          await socket.fetchMessageHistory(50, key(start), start.at);
+          let older: Message | undefined;
+          for (let i = 0; i < 10 && !this.closed; i++) {
+            await wait(500);
+            await this.tail;
+            older = this.hooks.anchors().find((m) => m.chat.id === start.chat.id && m.at < start.at);
+            if (older) break;
+          }
+          if (!older) {
+            if (!this.closed) this.hooks.gap('Older phone history unavailable or incomplete.');
+            break;
+          }
+          start = older;
+        } catch {
+          this.hooks.gap('WhatsApp could not provide older history.');
+          break;
+        }
+      }
+    }
+  }
+  async resolve(target: string) {
+    check(/^\+[1-9]\d{6,14}$/.test(target), 'Use an international phone number.');
+    const match = (await this.socket!.onWhatsApp(target.slice(1)))?.find((r) => r.exists);
+    check(match, 'No registered WhatsApp user found.');
+    return contact(match.jid);
+  }
+  async send(o: Outgoing) {
+    const f = o.attachment;
+    let content: AnyMessageContent = { text: o.text };
+    if (f) {
+      const payload = { url: f.path };
+      if (f.mime.startsWith('image/')) content = { image: payload, caption: o.text, mimetype: f.mime };
+      else if (f.mime.startsWith('video/')) content = { video: payload, caption: o.text, mimetype: f.mime };
+      else if (f.mime.startsWith('audio/') && !o.text) content = { audio: payload, mimetype: f.mime };
+      else content = { document: payload, fileName: f.name, caption: o.text, mimetype: f.mime };
+    }
+    const quoted = o.reply
+      ? { key: key(o.reply), message: { conversation: o.reply.text || o.reply.media?.name || '' } }
+      : undefined;
+    const raw = await this.socket!.sendMessage(o.chat.id, content, { quoted });
+    const m = raw && whatsappMessage(raw);
+    check(m, 'Missing WhatsApp acknowledgement.');
+    return m;
+  }
+  async download(m: Message) {
+    check(m.pointer, 'Attachment key unavailable.');
+    const raw = proto.WebMessageInfo.decode(Buffer.from(m.pointer, 'base64'));
+    check(raw.key, 'Missing media key.');
+    return downloadMediaMessage(
+      { ...raw, key: raw.key },
+      'stream',
+      {},
+      { logger, reuploadRequest: this.socket!.updateMediaMessage },
+    );
+  }
+  async close(logout: boolean) {
+    this.closed = true;
+    const socket = this.socket;
+    try {
+      if (logout) await socket?.logout();
+    } finally {
+      await socket?.end(undefined).catch(() => {});
+      this.db?.close();
+      this.db = undefined;
+    }
+  }
+}
