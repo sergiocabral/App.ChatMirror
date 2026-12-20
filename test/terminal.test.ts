@@ -1,0 +1,101 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { setProfile } from '../src/core/access.ts';
+
+const cmd = path.resolve('bin/chatmirror');
+export async function service(t: test.TestContext) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-shell-'));
+  const state = path.join(tmp, 'state');
+  process.env.CHATMIRROR_HOME = state;
+  const child = spawn(cmd, ['--headless'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      child.kill();
+      await once(child, 'exit');
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  await once(child.stdout, 'data');
+  setProfile('reader', { accounts: ['*'], chats: {}, permissions: ['read'] });
+  return tmp;
+}
+test('declining setup leaves private settings and no integrations', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-empty-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const result = spawnSync(cmd, [], {
+    input: 'n\n',
+    encoding: 'utf8',
+    env: { ...process.env, CHATMIRROR_HOME: tmp },
+  });
+  assert.equal(result.status, 0);
+  assert.match(result.stdout, /Connect an account/);
+  assert.ok(fs.existsSync(path.join(tmp, 'settings.json')));
+});
+test('forced SSH gateway denies shell and file paths. MCP advertises profile-specific tools', async (t) => {
+  await service(t);
+  const request = (raw: string, input = '') =>
+    spawnSync(cmd, ['gateway', 'reader'], {
+      encoding: 'utf8',
+      env: { ...process.env, SSH_ORIGINAL_COMMAND: raw },
+      input,
+    });
+  assert.equal(request('chatmirror accounts list --json').stdout.trim(), '[]');
+  assert.ok(request('bash').status);
+  assert.ok(request('chatmirror attachments.download --out /tmp/test').status);
+  assert.ok(
+    request(
+      'chatmirror rpc',
+      JSON.stringify({ op: 'accounts.add', args: { account: 'no', provider: 'telegram' } }),
+    ).status,
+  );
+  const transport = new StdioClientTransport({
+    command: cmd,
+    args: ['gateway', 'reader'],
+    env: {
+      PATH: process.env.PATH!,
+      CHATMIRROR_HOME: process.env.CHATMIRROR_HOME!,
+      SSH_ORIGINAL_COMMAND: 'chatmirror mcp',
+    },
+  });
+  const client = new Client({ name: 'reader', version: '1.0' });
+  await client.connect(transport);
+  t.after(() => client.close());
+  assert.deepEqual((await client.listTools()).tools.map((x) => x.name).sort(), [
+    'accounts_list',
+    'chats_list',
+    'messages_list',
+    'messages_search',
+  ]);
+  const reply = await client.callTool({ name: 'accounts_list', arguments: {} });
+  assert.deepEqual(reply.content, [{ type: 'text', text: '[]' }]);
+});
+test('owner tools serialize and a second service is refused', async (t) => {
+  await service(t);
+  const second = spawnSync(cmd, ['--headless'], { timeout: 2000, encoding: 'utf8' });
+  assert.equal(second.status, 2);
+  const transport = new StdioClientTransport({
+    command: cmd,
+    args: ['mcp'],
+    env: { PATH: process.env.PATH!, CHATMIRROR_HOME: process.env.CHATMIRROR_HOME! },
+  });
+  const client = new Client({ name: 'operator', version: '1.0' });
+  await client.connect(transport);
+  t.after(() => client.close());
+  const tools = (await client.listTools()).tools;
+  assert.ok(tools.some((tool) => tool.name === 'messages_reply'));
+  assert.ok(tools.some((tool) => tool.name === 'cleanup_preview'));
+  assert.equal(
+    (await client.callTool({ name: 'accounts_add', arguments: { account: 'example', provider: 'telegram' } }))
+      .isError,
+    undefined,
+  );
+  const rows = JSON.parse(execFileSync(cmd, ['accounts', 'list', '--json'], { encoding: 'utf8' }));
+  assert.equal(rows[0].days, 30);
+});

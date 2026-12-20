@@ -96,10 +96,10 @@ export class Cleanup {
       confirmation: counts.messages ? confirmation : null,
     };
   }
-  confirm(owner: string, a: Account, token: string) {
+  confirm(owner: string, a: Account, token: string, chat?: string) {
     const cut = this.tokens.get(token);
     check(
-      cut && cut.owner === owner && cut.account === a.id && cut.expires > Date.now(),
+      cut && cut.owner === owner && cut.account === a.id && cut.chat === chat && cut.expires > Date.now(),
       'Missing or expired cleanup preview.',
     );
     this.tokens.delete(token);

@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomic, directory, filePath, free, hash, home, label, within } from '../core/disk.ts';
 import {

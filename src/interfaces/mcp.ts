@@ -1,0 +1,36 @@
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { actions } from './api.ts';
+import { access } from '../core/access.ts';
+import { safeError } from '../core/model.ts';
+import { rpc } from './ipc.ts';
+
+export async function mcp(profile: string) {
+  const server = new McpServer({ name: 'chatmirror', version: '1.0.0' });
+  const invoke = rpc(profile);
+  const rights = access(profile).permissions;
+  for (const [method, action] of Object.entries(actions)) {
+    if (!rights.includes(action.right)) continue;
+    server.registerTool(
+      method.replace('.', '_'),
+      {
+        description: action.description,
+        inputSchema: action.schema,
+        annotations: {
+          readOnlyHint: ['read', 'download'].includes(action.right) || method.endsWith('.preview'),
+          destructiveHint: ['cleanup.confirm', 'accounts.remove'].includes(method),
+          openWorldHint: true,
+        },
+      },
+      async (args) => {
+        try {
+          const data = await invoke(method, args);
+          return { content: [{ type: 'text', text: JSON.stringify(data) }] };
+        } catch (e) {
+          return { isError: true, content: [{ type: 'text', text: safeError(e) }] };
+        }
+      },
+    );
+  }
+  await server.connect(new StdioServerTransport());
+}

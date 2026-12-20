@@ -64,7 +64,11 @@ export class Store {
     const dir = path.resolve(
       root || path.join(this.settings.mirror, provider === 'whatsapp' ? 'WhatsApp' : 'Telegram', id),
     );
-    for (const d of [home(), process.cwd(), ...this.accounts().map((a) => a.root)]) {
+    for (const d of [
+      home(),
+      path.resolve(import.meta.dirname, '../..'),
+      ...this.accounts().map((a) => a.root),
+    ]) {
       check(
         dir !== d && !dir.startsWith(d + '/') && !d.startsWith(dir + '/'),
         'Choose a separate mirror directory outside the clone, private storage and other accounts.',

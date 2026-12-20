@@ -1,0 +1,265 @@
+import { createInterface } from 'node:readline';
+import { Writable } from 'node:stream';
+import path from 'node:path';
+import os from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { check, clean, GiB, safeError, type Account, type Pair } from '../core/model.ts';
+import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
+import { atomic, free, home } from '../core/disk.ts';
+import { uploadFile } from './cli.ts';
+import type { Api } from './api.ts';
+const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : path.resolve(p));
+const show = (v: unknown) =>
+  console.log(JSON.stringify(v, null, 2).replace(/[\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, ''));
+const list = (s: string) =>
+  s
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+
+export async function menu(api: Api) {
+  const s = api.sessions,
+    store = s.s;
+  let hidden = false;
+  const output = new Writable({
+    write(chunk, _, done) {
+      if (!hidden) process.stdout.write(chunk);
+      done();
+    },
+  });
+  const rl = createInterface({
+    input: process.stdin,
+    output,
+    terminal: !!process.stdin.isTTY,
+    historySize: 0,
+  });
+  rl.on('SIGINT', () => rl.close());
+  const lines = rl[Symbol.asyncIterator]();
+  const eof = Symbol('EOF');
+  const ask = async (prompt: string, secret = false) => {
+    process.stdout.write(prompt);
+    hidden = secret;
+    try {
+      const answer = await lines.next();
+      if (answer.done) throw eof;
+      return secret ? answer.value : answer.value.trim();
+    } finally {
+      hidden = false;
+      if (secret) console.log();
+    }
+  };
+  const yes = async (prompt: string) => /^(y|yes)$/i.test(await ask(prompt + ' [y/N] '));
+  const num = async (prompt: string, defaultValue: number) => {
+    const n = Number((await ask(`${prompt} [${defaultValue}]: `)) || defaultValue);
+    check(Number.isSafeInteger(n) && n >= 0 && n < 1000000, 'Enter a non-negative whole number.');
+    return n;
+  };
+  const call = (op: string, args: Record<string, unknown>) => api.call('owner', op, args);
+  const account = async () => store.account(await ask('Account alias: '));
+  async function pair(a: Account) {
+    if (s.clients.get(a.id)?.ready) {
+      console.log('Already connected.');
+      return;
+    }
+    if (s.clients.has(a.id)) await s.stop(a, false);
+    const opts: Pair = { ask, show: console.log };
+    if (a.provider === 'telegram') {
+      console.log('Create API credentials at https://my.telegram.org/apps. These prompts are private.');
+      opts.apiId = Number(await ask('API ID: ', true));
+      opts.apiHash = await ask('API hash: ', true);
+      check(
+        Number.isSafeInteger(opts.apiId) && opts.apiId > 0 && /^[a-f0-9]{32}$/i.test(opts.apiHash),
+        'Invalid Telegram API credentials.',
+      );
+      opts.phone = await ask('Phone (+country code): ', true);
+    } else {
+      opts.phone = await ask('Phone (+country code) for pairing code, or Enter for QR: ', true);
+    }
+    if (opts.phone) check(/^\+[1-9]\d{6,14}$/.test(opts.phone), 'Enter an international phone number.');
+    console.log('Connecting. Finish authentication in your mobile app.');
+    await s.connect(a, opts);
+    console.log('Connected. History synchronization runs in the background.');
+  }
+  async function add() {
+    const choice = await ask('[1] WhatsApp  [2] Telegram  [Enter] Cancel: ');
+    if (!choice) return;
+    check(['1', '2'].includes(choice), 'Select 1 or 2.');
+    const provider = choice === '1' ? 'whatsapp' : 'telegram';
+    if (provider === 'whatsapp') console.log('Unofficial client. WhatsApp may restrict or ban accounts.');
+    else console.log('Use only authorized content. Check Telegram API terms before enabling agent access.');
+    const alias = await ask('Account alias (letters, digits, - or _): ');
+    const suggested = path.join(store.settings.mirror, choice === '1' ? 'WhatsApp' : 'Telegram', alias);
+    const root = await ask('Mirror directory [' + clean(suggested) + ']: ');
+    const days = await num('Initial history in days (0 = all available)', 30);
+    const quota = await num('Mirror quota in MiB (0 = no account limit)', 0);
+    const a = store.add(alias, provider, root ? expand(root) : undefined, days, quota * 1024 ** 2);
+    try {
+      await pair(a);
+    } catch (e) {
+      store.run("DELETE FROM accounts WHERE id=? AND identity=''", a.id);
+      throw e;
+    }
+  }
+  async function manageProfiles() {
+    console.log('Access profiles: ' + (profiles().join(', ') || 'none'));
+    const name = await ask('Profile name (Enter to return): ');
+    if (!name) return;
+    if (profiles().includes(name)) {
+      show(access(name));
+      if (await yes('Revoke this profile?')) {
+        dropProfile(name);
+        return;
+      }
+    }
+    const accounts = list(await ask('Account aliases, comma separated (* includes future accounts): '));
+    const chats: Record<string, string[]> = {};
+    for (const id of accounts) {
+      if (id === '*') continue;
+      const subset = list(await ask('Allowed chat IDs for ' + id + ' (Enter for all): '));
+      if (subset.length) chats[id] = subset;
+    }
+    console.log('Available permissions: ' + rights.join(', '));
+    const permissions = list((await ask('Permissions [read]: ')) || 'read') as Right[];
+    check(permissions.every((p) => rights.includes(p)) && accounts.length, 'Invalid profile.');
+    show({ name, accounts, chats, permissions });
+    if (await yes('Save profile?')) setProfile(name, { accounts, chats, permissions });
+  }
+  async function compose() {
+    const a = await account();
+    const mode = (await ask('[L] List chats  [V] View chat  [F] Find  [S] Send  [R] Reply: ')).toLowerCase();
+    const data = { account: a.id };
+    if (mode === 'l') return show(await call('chats.list', data));
+    if (mode === 'f') return show(await call('messages.search', { ...data, text: await ask('Search: ') }));
+    if (!['v', 's', 'r'].includes(mode)) return;
+    const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
+    if (mode === 'v') return show(await call('messages.list', { ...data, chat }));
+    const target = chat ? undefined : await ask('New recipient (+number or @username): ');
+    const message = mode === 'r' ? await ask('Reply to message ID: ') : undefined;
+    const text = await ask('Message or caption: ');
+    const file = await ask('File path (optional): ');
+    const key = randomUUID();
+    show({ account: a.id, chat, target, message, text, file, key });
+    if (!(await yes('Send now?'))) return;
+    const upload = file ? await uploadFile(call, a.id, expand(file)) : undefined;
+    show(
+      await call(mode === 'r' ? 'messages.reply' : 'messages.send', {
+        ...data,
+        chat: chat || undefined,
+        target,
+        message,
+        text,
+        upload,
+        key,
+      }),
+    );
+  }
+  async function cleanup() {
+    const id = await ask('Account alias (* for all managed accounts): ');
+    const chat = id === '*' ? undefined : (await ask('Chat ID (Enter for entire account): ')) || undefined;
+    const olderThan = (await ask('Older than 30d, 90d, 1y, Nd or UTC date YYYY-MM-DD [30d]: ')) || '30d';
+    const part = await ask('Remove text, media or all: ');
+    const plans = (await call('cleanup.preview', { account: id, chat, olderThan, part })) as {
+      account: string;
+      confirmation: string | null;
+    }[];
+    for (const plan of plans) {
+      show(plan);
+      if (
+        plan.confirmation &&
+        (await ask('Local files only. Type ' + plan.account + ' to confirm: ')) === plan.account
+      )
+        show(await call('cleanup.confirm', { account: plan.account, confirmation: plan.confirmation, chat }));
+    }
+  }
+  async function configure() {
+    const a = await account();
+    const quota = await num('Quota in MiB (0 = unlimited)', a.quota / 1024 ** 2);
+    const reserve = await num('Global free space reserve in MiB', store.settings.reserveBytes / 1024 ** 2);
+    store.settings.reserveBytes = reserve * 1024 ** 2;
+    atomic(path.join(home(), 'settings.json'), JSON.stringify(store.settings, null, 2) + '\n');
+    await call('accounts.configure', { account: a.id, quota: quota * 1024 ** 2 });
+  }
+  async function sync() {
+    const a = await account();
+    const op = (await ask('[P] Pause  [R] Resume or retry  [H] Extend history: ')).toLowerCase();
+    if (op === 'h')
+      show(
+        await call('sync.history', {
+          account: a.id,
+          days: await num('Days to request (0 = all available)', 90),
+        }),
+      );
+    else if (op === 'p' || op === 'r')
+      show(await call(op === 'p' ? 'sync.pause' : 'sync.resume', { account: a.id }));
+  }
+  async function remove() {
+    const a = await account();
+    const keep = await ask('Disconnect and keep offline archive or detached files? [offline/files]: ');
+    if (!keep) return;
+    const confirm = await ask('Repeat account alias to log out: ');
+    show(await call('accounts.remove', { account: a.id, keep, confirm }));
+  }
+  async function run(fn: () => Promise<unknown>) {
+    try {
+      await fn();
+    } catch (e) {
+      if (e === eof) throw e;
+      console.log('Error: ' + safeError(e));
+    }
+  }
+  try {
+    console.log('\nChatMirror · personal messaging\n');
+    if (!store.accounts().length) {
+      console.log('No accounts configured.');
+      while (await yes(store.accounts().length ? 'Connect another account?' : 'Connect an account?'))
+        await run(add);
+      if (!store.accounts().length) return;
+    }
+    for (;;) {
+      console.log('\nAccounts');
+      for (const a of store.accounts()) {
+        const r = s.status(a);
+        console.log(
+          `  ${r.id.padEnd(16)} ${r.provider.padEnd(10)} ${r.status}  ${r.messages} messages · ${r.pending} pending · ${r.failed} unavailable${r.syncing ? ' · importing' : ''}`,
+        );
+        if (r.issue) console.log('  ' + clean(r.issue));
+      }
+      console.log(
+        '\n[A] Add  [C] Configure  [I] Connect  [R] Remove  [M] Messages\n[S] Sync [D] Disk usage [L] Cleanup  [P] Access profiles  [Q] Quit',
+      );
+      const option = (await ask('> ')).toLowerCase();
+      if (option === 'q') break;
+      await run(async () => {
+        switch (option) {
+          case 'a':
+            return add();
+          case 'i':
+            return pair(await account());
+          case 'r':
+            return remove();
+          case 'm':
+            return compose();
+          case 'p':
+            return manageProfiles();
+          case 's':
+            return sync();
+          case 'c':
+            return configure();
+          case 'l':
+            return cleanup();
+          case 'd':
+            show({
+              privateFreeGiB: free(home()) / GiB,
+              reserve: store.settings.reserveBytes,
+              accounts: await call('accounts.list', {}),
+            });
+            break;
+        }
+      });
+    }
+  } catch (error) {
+    if (error !== eof) throw error;
+  } finally {
+    rl.close();
+  }
+}

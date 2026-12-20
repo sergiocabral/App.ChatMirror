@@ -1,4 +1,3 @@
-import path from 'node:path';
 import fs from 'node:fs';
 import {
   check,
@@ -9,10 +8,9 @@ import {
   type Client,
   type Factory,
   type Hooks,
-  type Message,
   type Pair,
 } from './model.ts';
-import { directory, free, home, privateDir, sessionDir } from './disk.ts';
+import { free, home, privateDir, sessionDir } from './disk.ts';
 import { Mirror, record, type Row } from '../modules/mirror.ts';
 import type { Store } from './store.ts';
 
@@ -140,6 +138,8 @@ export class Sessions {
   }
   async resume(a: Account, days?: number) {
     check(a.active === 1, 'Reconnect in the local menu.');
+    const r = this.clients.get(a.id);
+    check(!r || (r.ready && !r.syncing), 'Account is still connecting or importing.');
     const since =
       days === undefined ? a.since : days === 0 ? 0 : Math.min(a.since, Date.now() - days * dayMs);
     this.s.run(
@@ -150,11 +150,8 @@ export class Sessions {
     );
     this.s.run("UPDATE messages SET download='pending' WHERE account=? AND download='failed'", a.id);
     const fresh = this.s.account(a.id);
-    if (this.clients.has(a.id)) {
-      const r = this.clients.get(a.id)!;
-      check(r.ready && !r.syncing, 'Account is still connecting or importing.');
-      this.sync(fresh, r, since);
-    } else void this.connect(fresh).catch(() => {});
+    if (r) this.sync(fresh, r, since);
+    else void this.connect(fresh).catch(() => {});
   }
   sync(a: Account, r: Running, since: number) {
     if (!r.client || r.syncing || !this.live(a, r)) return;
