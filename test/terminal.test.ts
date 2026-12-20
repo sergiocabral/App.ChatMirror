@@ -99,3 +99,49 @@ test('owner tools serialize and a second service is refused', async (t) => {
   const rows = JSON.parse(execFileSync(cmd, ['accounts', 'list', '--json'], { encoding: 'utf8' }));
   assert.equal(rows[0].days, 30);
 });
+
+test('terminal lists conversations and shows messages with sanitized names and IDs', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-menu-'));
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { Store } = await import('../src/core/store.ts');
+  const { Mirror } = await import('../src/modules/mirror.ts');
+  const store = new Store();
+  const a = store.add('demo', 'telegram', path.join(tmp, 'files'), 30, 0);
+  store.run("UPDATE accounts SET identity='demo' WHERE id='demo'");
+  const m = new Mirror(store);
+  const account = store.account(a.id);
+  m.verify(account);
+  m.ingest(account, {
+    id: '42',
+    chat: { id: '456', name: 'Example' },
+    from: 'Alice',
+    mine: false,
+    text: 'Hello\x1b[31m',
+    at: Date.now(),
+  });
+  m.flush(account);
+  store.close();
+  const p = spawnSync(cmd, [], {
+    encoding: 'utf8',
+    input: 'm\ndemo\nl\nm\ndemo\nv\n456\nq\n',
+    timeout: 4000,
+  });
+  assert.equal(p.status, 0);
+  assert.match(p.stdout, /Example.*456/);
+  assert.match(p.stdout, /456.*42\nAlice\n  Hello/);
+  assert.ok(!p.stdout.includes('\x1b'));
+});
+test('reject a private storage root that would change home permissions', (t) => {
+  const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-home-'));
+  t.after(() => fs.rmSync(tempHome, { recursive: true, force: true }));
+  fs.chmodSync(tempHome, 0o750);
+  const p = spawnSync(cmd, ['--headless'], {
+    encoding: 'utf8',
+    timeout: 3000,
+    env: { ...process.env, HOME: tempHome, CHATMIRROR_HOME: tempHome },
+  });
+  assert.equal(p.status, 2);
+  assert.match(p.stderr, /dedicated private directory/);
+  assert.equal(fs.statSync(tempHome).mode & 0o777, 0o750);
+});

@@ -70,6 +70,7 @@ export function help() {
 }
 async function input() {
   let body = '';
+  process.stdin.setEncoding('utf8');
   for await (const chunk of process.stdin) {
     body += chunk.toString();
     check(body.length <= 524288, 'Request is too large.');

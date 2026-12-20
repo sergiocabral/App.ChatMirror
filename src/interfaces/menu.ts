@@ -3,7 +3,16 @@ import { Writable } from 'node:stream';
 import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { check, clean, GiB, safeError, type Account, type Pair } from '../core/model.ts';
+import {
+  check,
+  clean,
+  GiB,
+  safeError,
+  type Account,
+  type Pair,
+  type Chat,
+  type RecordData,
+} from '../core/model.ts';
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
 import { atomic, free, home } from '../core/disk.ts';
 import { uploadFile } from './cli.ts';
@@ -33,7 +42,10 @@ export async function menu(api: Api) {
     terminal: !!process.stdin.isTTY,
     historySize: 0,
   });
-  rl.on('SIGINT', () => rl.close());
+  rl.on('SIGINT', () => {
+    rl.close();
+    process.emit('SIGINT', 'SIGINT');
+  });
   const lines = rl[Symbol.asyncIterator]();
   const eof = Symbol('EOF');
   const ask = async (prompt: string, secret = false) => {
@@ -62,7 +74,7 @@ export async function menu(api: Api) {
       return;
     }
     if (s.clients.has(a.id)) await s.stop(a, false);
-    const opts: Pair = { ask, show: console.log };
+    const opts: Pair = { ask, show: (value) => console.log(value) };
     if (a.provider === 'telegram') {
       console.log('Create API credentials at https://my.telegram.org/apps. These prompts are private.');
       opts.apiId = Number(await ask('API ID: ', true));
@@ -73,6 +85,8 @@ export async function menu(api: Api) {
       );
       opts.phone = await ask('Phone (+country code): ', true);
     } else {
+      console.log('On your phone, open WhatsApp > Linked devices > Link a device.');
+      console.log('Using one phone? Choose Link with phone number instead and enter the code shown here.');
       opts.phone = await ask('Phone (+country code) for pairing code, or Enter for QR: ', true);
     }
     if (opts.phone) check(/^\+[1-9]\d{6,14}$/.test(opts.phone), 'Enter an international phone number.');
@@ -124,15 +138,53 @@ export async function menu(api: Api) {
     show({ name, accounts, chats, permissions });
     if (await yes('Save profile?')) setProfile(name, { accounts, chats, permissions });
   }
+  async function browse(
+    action: 'chats.list' | 'messages.list' | 'messages.search',
+    data: Record<string, unknown>,
+  ) {
+    const limit = 12;
+    for (let offset = 0; ; offset += limit) {
+      const rows = (await call(action, { ...data, limit, offset })) as (Chat | RecordData)[];
+      if (!rows.length) console.log(offset ? 'End of results.' : 'No matches.');
+      for (const row of rows) {
+        if ('name' in row) {
+          console.log(
+            clean(row.name) + '  ·  ' + clean(row.id) + (row.kind ? '  ·  ' + clean(row.kind) : ''),
+          );
+          continue;
+        }
+        const flags = [
+          row.edited ? 'edited' : '',
+          row.deleted ? 'deleted at source' : '',
+          row.replyTo ? 'reply to ' + clean(row.replyTo) : '',
+        ].filter(Boolean);
+        console.log(
+          '\n' + new Date(row.at).toISOString() + '  ·  ' + clean(row.chat.id) + '  ·  ' + clean(row.id),
+        );
+        console.log(
+          (row.mine ? 'Me' : clean(row.from)) + (flags.length ? ' (' + flags.join(', ') + ')' : ''),
+        );
+        if (row.text) console.log('  ' + row.text.split('\n').map(clean).join('\n  '));
+        if (row.media)
+          console.log(
+            '  [File] ' +
+              clean(row.media.name) +
+              ' · ' +
+              (row.media.removed ? 'removed' : clean(row.media.file || row.media.error || 'pending')),
+          );
+      }
+      if (rows.length < limit || !(await yes('More results?'))) break;
+    }
+  }
   async function compose() {
     const a = await account();
     const mode = (await ask('[L] List chats  [V] View chat  [F] Find  [S] Send  [R] Reply: ')).toLowerCase();
     const data = { account: a.id };
-    if (mode === 'l') return show(await call('chats.list', data));
-    if (mode === 'f') return show(await call('messages.search', { ...data, text: await ask('Search: ') }));
+    if (mode === 'l') return browse('chats.list', data);
+    if (mode === 'f') return browse('messages.search', { ...data, text: await ask('Search: ') });
     if (!['v', 's', 'r'].includes(mode)) return;
     const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
-    if (mode === 'v') return show(await call('messages.list', { ...data, chat }));
+    if (mode === 'v') return browse('messages.list', { ...data, chat });
     const target = chat ? undefined : await ask('New recipient (+number or @username): ');
     const message = mode === 'r' ? await ask('Reply to message ID: ') : undefined;
     const text = await ask('Message or caption: ');

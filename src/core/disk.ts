@@ -4,7 +4,20 @@ import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { check, clean, GiB } from './model.ts';
 
-export const home = () => path.resolve(process.env.CHATMIRROR_HOME || path.join(os.homedir(), '.chatmirror'));
+export const home = () => {
+  const dir = path.resolve(process.env.CHATMIRROR_HOME || path.join(os.homedir(), '.chatmirror'));
+  const clone = path.resolve(import.meta.dirname, '../..');
+  check(
+    dir !== '/' &&
+      dir !== os.homedir() &&
+      dir !== clone &&
+      !dir.startsWith(clone + '/') &&
+      !clone.startsWith(dir + '/') &&
+      !os.homedir().startsWith(dir + '/'),
+    'Choose a dedicated private directory outside the clone.',
+  );
+  return dir;
+};
 export const socketPath = () => path.join(home(), 'control.sock');
 export const sessionDir = (id: string) => path.join(home(), 'sessions', id);
 export function directory(dir: string) {
