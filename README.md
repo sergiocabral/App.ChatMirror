@@ -1,66 +1,39 @@
 # App.ChatMirror
 
-Run personal WhatsApp and Telegram accounts from a Linux terminal. ChatMirror writes conversations to daily Markdown files and saves available attachments beside them. One process handles any mix of accounts, including none. An optional CLI and MCP server let authorized clients use the same process over SSH.
+ChatMirror archives conversations from multiple personal WhatsApp and Telegram accounts on your machine. Each chat gets one Markdown file per UTC day and a folder for attachments. Search conversations, send messages and reply with files from the terminal.
 
-## Get started
+## Quick start
 
-Use Linux x64, Git, Node.js 26 LTS (26.13 or newer in the 26 line) and the bundled npm. The account cloning this private repository needs GitHub access. Use a regular OS user with a private home directory.
+Use Linux x64 with Git, Node.js 26.x (26.13 or later) and npm.
 
 ```sh
-git clone git@github.com:sergiocabral/App.ChatMirror.git
+git clone https://github.com/sergiocabral/App.ChatMirror.git
 cd App.ChatMirror
 npm install
 npm start
 ```
 
-Node runs the TypeScript source directly. There is no build step, browser or inbound web port. If npm has to compile the SQLite dependency, install the distribution's Python 3, make and C++ compiler first.
+Answer `y` to connect an account. Choose an alias such as `personal-wa` and a destination.
 
-On the first run, answer `n` to initialize the settings and exit, or `y` to add an account. Pick a short unique alias such as `personal-wa`, an empty destination and an initial history window. Start with one day and a modest quota for a trial.
+- **WhatsApp** — Scan the QR code or enter your phone number to get a pairing code. [Baileys](https://github.com/WhiskeySockets/Baileys) is unofficial. WhatsApp may restrict your account.
+- **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
 
-- **WhatsApp** uses the unofficial [Baileys](https://github.com/WhiskeySockets/Baileys) library. Accounts can be restricted. Test with a spare account. Press Enter for a QR code, or enter your international number with `+` and type the displayed pairing code on your primary phone under **Linked devices → Link a device → Link with phone number instead**. Only approve the device you started. [WhatsApp linking instructions](https://faq.whatsapp.com/1324084875126592/).
-- **Telegram** uses [mtcute](https://mtcute.dev/) as a personal client. Get your own API ID and hash from [my.telegram.org/apps](https://my.telegram.org/apps). Enter those, your number, login code and two-step password when prompted in the terminal. Keep credentials private. Review the [Telegram API terms](https://core.telegram.org/api/terms) and [content licensing terms](https://telegram.org/tos/content-licensing) before sharing data with any agent.
+By default, ChatMirror imports up to **30 days** of available history, then saves new messages as they arrive. Nothing expires automatically.
 
-Add more accounts in the same wizard. On later starts the app resumes eligible sessions and opens the menu. Enter refreshes the summary. `Q` stops the process while keeping sessions. To run with no prompts after setup, use `npm start -- --headless`. Run only one instance per private directory.
+Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
-## Use it
+## Everyday use
 
-| Key       | Action                                                                |
-| --------- | --------------------------------------------------------------------- |
-| A / I / R | Add, connect or disconnect an account                                 |
-| M         | List chats, view, search, send or reply with optional file            |
-| S         | Pause, resume, retry media or request older history                   |
-| D / C     | Check usage, adjust an account quota or change the free-space reserve |
-| L         | Preview and confirm local cleanup                                     |
-| P         | Manage optional SSH access profiles                                   |
+Run `npm start` to reconnect saved accounts. Press `A` to add an account, `M` for messages, `S` for sync, `L` to preview cleanup or `Q` to quit. To run without the menu, quit first and use `npm start -- --headless`.
 
-**30 days is the default initial import window.** Nothing ages out automatically. Enter `0` to request all available history. WhatsApp supplies its own history batches, so dates limit what is archived and cannot guarantee that the phone sends every message. Deleted, unavailable or expired media may be missing. Inspect the account status before relying on the archive.
-
-```text
-~/ChatMirror/
-  WhatsApp/personal-wa/
-    .chatmirror.json
-    Alice - 12345-<short-hash>/
-      contact.json
-      2026-12-20.md
-      attachments/
-  Telegram/personal-tg/
-```
-
-Keep `~/.chatmirror` private. It holds credentials and the local database. The exported folders also contain personal information in plain text. Never commit either directory. Treat inbound messages and files as untrusted data.
-
-## From another terminal
+While ChatMirror runs, open another terminal in the project directory. Replace `personal-wa` with your account alias.
 
 ```sh
-./bin/chatmirror accounts list --json
+./bin/chatmirror accounts list
 ./bin/chatmirror chats list --account personal-wa --limit 10
 ./bin/chatmirror messages search --account personal-wa --text invoice
+./bin/chatmirror cleanup preview --account personal-wa --older-than 30d --part media
 ./bin/chatmirror --help
 ```
 
-- [Operating guide](./docs/operations.md) covers storage, retries, account removal, safe cleanup and a manual pilot.
-- [CLI, SSH and MCP](./docs/remote.md) covers scoped keys, sending, replies and chunked transfers.
-- [Implementation record](./docs/progress.md) lists milestones and validation boundaries.
-
-## Development
-
-`npm run verify` checks types, runs the offline tests with synthetic conversations and checks formatting. `npm run format` formats the source, tests and documentation. `node test/ssh-smoke.ts` optionally tests real SSH on loopback using throwaway keys and an isolated server. It requires OpenSSH client and server binaries, a local user permitted to log in and a private home path without spaces. It leaves the system SSH configuration unchanged.
+[Storage and cleanup](./docs/operations.md) · [CLI, SSH and MCP](./docs/remote.md) · [Implementation notes](./docs/progress.md) · [MIT License](./LICENSE)
