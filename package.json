@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "description": "Personal WhatsApp and Telegram accounts in one terminal, with a local Markdown mirror",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "bin": {
     "chatmirror": "bin/chatmirror"
