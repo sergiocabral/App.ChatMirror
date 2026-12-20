@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { telegramMessage } from '../src/providers/telegram.ts';
-import { whatsappMessage } from '../src/providers/whatsapp.ts';
+import { whatsappMessage, whatsappBrowser, pairingFailure } from '../src/providers/whatsapp.ts';
 import { proto, useSqliteAuthState } from '@whiskeysockets/baileys';
 import { TelegramClient, type Message } from '@mtcute/node';
 import fs from 'node:fs';
@@ -87,4 +87,13 @@ test('normal document wrappers preserve captions and never reveal nested view-on
     }),
     undefined,
   );
+});
+
+test('phone pairing uses a web client and failures never print provider input', () => {
+  assert.deepEqual(whatsappBrowser(true, true).slice(0, 2), ['Ubuntu', 'Chrome']);
+  assert.deepEqual(whatsappBrowser(false, true).slice(0, 2), ['Ubuntu', 'Chrome']);
+  assert.deepEqual(whatsappBrowser(true, false).slice(0, 2), ['Mac OS', 'Desktop']);
+  assert.match(pairingFailure({ message: 'rate-overlimit' }), /rate limit/);
+  assert.match(pairingFailure({ output: { statusCode: 400 } }), /declined/);
+  assert.doesNotMatch(pairingFailure({ message: 'private details', data: 'secret' }), /private|secret/);
 });

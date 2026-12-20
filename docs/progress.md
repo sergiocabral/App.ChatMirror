@@ -7,3 +7,4 @@
 - Documented the interactive and headless workflows, private storage, cleanup semantics and remote access. Continuous verification uses synthetic data only.
 - Validated pause and resume, scoped receipts, cleanup during a download, transcript boundaries and protected WhatsApp content. A live, isolated WhatsApp handshake rendered a QR code without linking a device.
 - Terminal messages and conversations now have paged, readable views. Confirmed no-account startup and safeguards for private storage with an isolated test home.
+- Confirmed that a live WhatsApp phone pairing request can return a code. Added offline tests of client selection and safe failure handling. A code alone does not prove a completed link.

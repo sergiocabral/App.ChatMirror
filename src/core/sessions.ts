@@ -226,12 +226,12 @@ export class Sessions {
       gap: (text) => {
         if (live()) this.m.gap(a, text);
       },
-      stopped: (loggedOut) => {
+      stopped: (loggedOut, reason) => {
         if (!live()) return;
         if (!r.ready) {
           reject(
             loggedOut
-              ? new PublicError('Reconnect in the local menu.')
+              ? new PublicError(reason || 'Reconnect in the local menu.')
               : new TemporaryDisconnect('Connection failed.'),
           );
           return;

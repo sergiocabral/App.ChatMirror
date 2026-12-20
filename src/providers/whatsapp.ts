@@ -25,6 +25,24 @@ import {
   type Pair,
 } from '../core/model.ts';
 
+export const whatsappBrowser = (fullHistory: boolean, byNumber: boolean) =>
+  byNumber || !fullHistory ? Browsers.ubuntu('Chrome') : Browsers.macOS('Desktop');
+
+export function pairingFailure(error: unknown) {
+  const e = error as { message?: string; data?: number | string; output?: { statusCode?: number } };
+  const code = Number(e?.data || e?.output?.statusCode);
+  const why = String(e?.message || '');
+  if (code === 429 || /rate.overlimit|too.many/i.test(why))
+    return 'WhatsApp rate limit. Wait before requesting another code.';
+  if (code === 400 || /bad.request/i.test(why))
+    return 'WhatsApp declined the pairing request. Check the international number or use QR.';
+  return (
+    'WhatsApp pairing unavailable' +
+    (Number.isInteger(code) && code >= 400 && code <= 599 ? ' (' + code + ')' : '') +
+    '. Try QR or check connectivity.'
+  );
+}
+
 const logger = pino({ level: 'silent' });
 const direct = (jid: string) => jid.endsWith('@s.whatsapp.net');
 function contact(id: string, name?: string | null): Chat {
@@ -145,7 +163,7 @@ export class WhatsApp implements Client {
       auth: auth.state,
       logger,
       markOnlineOnConnect: false,
-      browser: Browsers.macOS('Desktop'),
+      browser: whatsappBrowser(this.all, Boolean(pair?.phone || auth.state.creds.pairingCode)),
       syncFullHistory: this.all,
       getMessage: async (k) => {
         const m = this.hooks.get(k.remoteJid || '', k.id || '');
@@ -168,8 +186,12 @@ export class WhatsApp implements Client {
           if (pair.phone) {
             if (!pairing) {
               pairing = true;
-              const code = await sock.requestPairingCode(pair.phone.replace(/^\+/, ''));
-              pair.show('Pairing code: ' + code);
+              try {
+                const code = await sock.requestPairingCode(pair.phone.replace(/^\+/, ''));
+                if (current()) pair.show('Pairing code: ' + code);
+              } catch (error) {
+                if (current()) this.hooks.stopped(true, pairingFailure(error));
+              }
             }
           } else
             qr.generate(ev.qr, { small: true }, (text) =>
