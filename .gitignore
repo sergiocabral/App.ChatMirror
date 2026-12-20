@@ -1,0 +1,12 @@
+node_modules/
+coverage/
+*.log
+.env*
+.chatmirror/
+ChatMirror/
+*.sqlite*
+*.session*
+*.db*
+*.key
+*.pem
+*.tsbuildinfo

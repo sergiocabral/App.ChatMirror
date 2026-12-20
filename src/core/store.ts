@@ -1,0 +1,101 @@
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { check, type Account, type Provider, validId } from './model.ts';
+import { home, initStorage } from './disk.ts';
+
+export class Store {
+  settings = initStorage();
+  db = new DatabaseSync(path.join(home(), 'database.sqlite'));
+  constructor() {
+    this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+ CREATE TABLE IF NOT EXISTS accounts(
+  id TEXT PRIMARY KEY COLLATE NOCASE, provider TEXT NOT NULL, identity TEXT NOT NULL DEFAULT '',
+  root TEXT UNIQUE NOT NULL, active INTEGER NOT NULL DEFAULT 0,
+  days INTEGER NOT NULL,since INTEGER NOT NULL,quota INTEGER NOT NULL,
+  paused INTEGER NOT NULL DEFAULT 0,last INTEGER NOT NULL DEFAULT 0,gap TEXT NOT NULL DEFAULT ''
+ );
+ CREATE UNIQUE INDEX IF NOT EXISTS identity ON accounts(provider,identity) WHERE identity<>'';
+ CREATE TABLE IF NOT EXISTS chats(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT, name TEXT, phone TEXT,kind TEXT,folder TEXT, PRIMARY KEY(account,chat));
+ CREATE TABLE IF NOT EXISTS messages(
+ account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT NOT NULL,id TEXT NOT NULL,
+ at INTEGER NOT NULL,day TEXT NOT NULL,data TEXT NOT NULL,pointer TEXT,download TEXT DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,
+ PRIMARY KEY(account,chat,id));
+ CREATE INDEX IF NOT EXISTS daily ON messages(account,chat,day,at);
+ CREATE INDEX IF NOT EXISTS pending ON messages(download,account);
+ CREATE INDEX IF NOT EXISTS bytime ON messages(account,at);
+ CREATE TABLE IF NOT EXISTS pages(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT,day TEXT,dirty INTEGER DEFAULT 1,size INTEGER DEFAULT 0, PRIMARY KEY(account,chat,day));
+ CREATE TABLE IF NOT EXISTS cuts(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT,part TEXT,until INTEGER,PRIMARY KEY(account,chat,part));
+ CREATE TABLE IF NOT EXISTS requests(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,key TEXT, signature TEXT,status TEXT,result TEXT, PRIMARY KEY(account,key));
+ CREATE TABLE IF NOT EXISTS garbage(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,path TEXT,PRIMARY KEY(account,path));
+ PRAGMA user_version=1;`);
+  }
+  one<T>(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).get(...args) as T | undefined;
+  }
+  all<T>(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).all(...args) as T[];
+  }
+  run(sql: string, ...args: SQLInputValue[]) {
+    return this.db.prepare(sql).run(...args);
+  }
+  tx<T>(fn: () => T) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.db.exec('COMMIT');
+      return out;
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+  accounts() {
+    return this.all<Account>('SELECT * FROM accounts ORDER BY id');
+  }
+  account(id: string) {
+    const a = this.one<Account>('SELECT * FROM accounts WHERE id=?', id);
+    check(a && a.id === id, 'Account not found.');
+    return a;
+  }
+  add(id: string, provider: Provider, root: string | undefined, days: number, quota: number) {
+    check(validId(id), 'Use a unique alias of letters, digits, underscores or hyphens.');
+    check(!this.one('SELECT id FROM accounts WHERE id=?', id), 'Alias already exists. Use reconnect.');
+    const dir = path.resolve(
+      root || path.join(this.settings.mirror, provider === 'whatsapp' ? 'WhatsApp' : 'Telegram', id),
+    );
+    for (const d of [home(), process.cwd(), ...this.accounts().map((a) => a.root)]) {
+      check(
+        dir !== d && !dir.startsWith(d + '/') && !d.startsWith(dir + '/'),
+        'Choose a separate mirror directory outside the clone, private storage and other accounts.',
+      );
+    }
+    check(
+      !fs.existsSync(dir) || fs.readdirSync(dir).length === 0,
+      'Directory is not empty. Use reconnect for existing archives.',
+    );
+    this.run(
+      'INSERT INTO accounts(id,provider,root,days,since,quota) VALUES(?,?,?,?,?,?)',
+      id,
+      provider,
+      dir,
+      days,
+      days === 0 ? 0 : Date.now() - days * 86400000,
+      quota,
+    );
+    return this.account(id);
+  }
+  usage(id: string) {
+    return this.one<{ size: number; messages: number; pending: number; failed: number }>(
+      `SELECT
+ COALESCE((SELECT sum(size) FROM pages WHERE account=?),0)+coalesce(sum(bytes),0) size,
+ count(*) messages, count(*) FILTER(WHERE download='pending') pending,
+ count(*) FILTER(WHERE download='failed') failed FROM messages WHERE account=?`,
+      id,
+      id,
+    )!;
+  }
+  close() {
+    this.db.close();
+  }
+}
