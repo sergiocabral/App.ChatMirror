@@ -1,6 +1,6 @@
 # App.ChatMirror
 
-ChatMirror archives conversations from multiple personal WhatsApp and Telegram accounts on your machine. Each chat gets one Markdown file per UTC day and a folder for attachments. Search conversations, send messages and reply with files from the terminal.
+Mirror multiple personal WhatsApp and Telegram accounts to local Markdown files and attachments. Browse, search, send and reply from a terminal or an authorized SSH client.
 
 ## Quick start
 
@@ -13,27 +13,47 @@ npm install
 npm start
 ```
 
-Answer `y` to connect an account. Choose an alias such as `personal-wa` and a destination.
+Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror folder. Repeat for more accounts. Answering `n` with no accounts saves the initial configuration and exits.
 
 - **WhatsApp** — Scan the QR code or enter your phone number to get a pairing code. [Baileys](https://github.com/WhiskeySockets/Baileys) is unofficial. WhatsApp may restrict your account.
 - **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
 
-By default, ChatMirror imports up to **30 days** of available history, then saves new messages as they arrive. Nothing expires automatically.
+The initial import requests **30 days** of available history by default. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
-Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
+## Start and manage accounts
 
-## Everyday use
+Run one instance at a time. `npm start` reconnects saved accounts and opens the menu. For unattended use, quit the menu first, then run `npm start -- --headless`. Stop with Ctrl+C.
 
-Run `npm start` to reconnect saved accounts. Press `A` to add an account, `M` for messages, `S` for sync, `L` to preview cleanup or `Q` to quit. To run without the menu, quit first and use `npm start -- --headless`.
+| Menu key      | Action                                                |
+| ------------- | ----------------------------------------------------- |
+| A / I / C / R | Add, connect, configure or remove an account          |
+| M / S         | Read and send messages or manage synchronization      |
+| D / L         | Check disk space or preview and confirm local cleanup |
+| P / Q         | Manage remote access profiles or quit                 |
 
-While ChatMirror runs, open another terminal in the project directory. Replace `personal-wa` with your account alias.
+## Commands
+
+With the app running, open a second terminal in the project folder. Replace `personal-wa` with your alias.
 
 ```sh
+./bin/chatmirror --help
 ./bin/chatmirror accounts list
 ./bin/chatmirror chats list --account personal-wa --limit 10
 ./bin/chatmirror messages search --account personal-wa --text invoice
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 30d --part media
-./bin/chatmirror --help
 ```
 
-[Storage and cleanup](./docs/operations.md) · [CLI, SSH and MCP](./docs/remote.md) · [Implementation notes](./docs/progress.md) · [MIT License](./LICENSE)
+Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output is JSON.
+
+| Area          | Actions                                           |
+| ------------- | ------------------------------------------------- |
+| `accounts`    | `list`, `add`, `reconnect`, `configure`, `remove` |
+| `chats`       | `list`                                            |
+| `messages`    | `list`, `search`, `send`, `reply`, `status`       |
+| `attachments` | `upload`, `download`                              |
+| `sync`        | `pause`, `resume`, `history`                      |
+| `cleanup`     | `preview`, `confirm`                              |
+
+Account sign-in requires the interactive menu. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
+
+[Storage and cleanup](./docs/operations.md) · [Implementation notes](./docs/progress.md) · [MIT License](./LICENSE)
