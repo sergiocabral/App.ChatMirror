@@ -114,9 +114,15 @@ export class Mirror {
       const old = record(before);
       if (v.edited && (!old.edited || old.edited < v.edited)) this.edit(a, v.chat.id, v.id, v.text, v.edited);
       if (v.deleted) this.deleted(a, v.chat.id, [v.id], v.deleted);
-      if (v.media && !old.media && !old.deleted) {
+      const refresh =
+        v.media &&
+        pointer &&
+        !old.media?.file &&
+        !old.media?.removed &&
+        (before.download === 'failed' || !before.pointer);
+      if (v.media && (!old.media || refresh) && !old.deleted && !v.deleted) {
         const updated = record(this.row(a, v.chat.id, v.id)!);
-        if (!this.cut(a, v.chat.id, 'media', v.at)) {
+        if (!this.cut(a, v.chat.id, 'media', before.at)) {
           updated.media = v.media;
           this.save(a, updated, pointer || null, 'pending', 0);
         }
@@ -179,11 +185,11 @@ export class Mirror {
         }
     }
   }
-  canWrite(a: Account, delta: number, scratch = delta) {
+  canWrite(a: Account, delta: number, scratch = delta, priorSize?: number) {
     return (
       free(a.root) - Math.max(0, scratch) >= this.store.settings.reserveBytes &&
       free(home()) >= this.store.settings.reserveBytes &&
-      (!a.quota || delta <= 0 || this.store.usage(a.id).size + delta <= a.quota)
+      (!a.quota || (priorSize ?? this.store.mirrorSize(a.id)) + delta <= a.quota)
     );
   }
   gap(a: Account, msg: string) {
@@ -321,12 +327,14 @@ export class Mirror {
       total = 0;
     try {
       const chunks = await client.download({ ...m, pointer: r.pointer || undefined });
+      // Avoid a database-wide accounting query on each media chunk. Check again before publishing.
+      const priorSize = a.quota ? this.store.mirrorSize(a.id) : 0;
       const handle = fs.openSync(tmp, 'wx', 0o600);
       try {
         for await (const chunk of chunks) {
           if (!isLive()) return false;
           total += chunk.length;
-          if (!this.canWrite(a, total, chunk.length)) {
+          if (!this.canWrite(a, total, chunk.length, priorSize)) {
             this.low(a);
             return false;
           }
@@ -356,6 +364,11 @@ export class Mirror {
       updated.media!.error = 'unavailable';
       this.save(a, updated, latest.pointer, 'failed', 0);
     } else {
+      if (!this.canWrite(this.store.account(a.id), total, 0)) {
+        fs.rmSync(tmp, { force: true });
+        this.low(a);
+        return false;
+      }
       fs.renameSync(tmp, final);
       updated.media!.file = relative;
       updated.media!.size = total;

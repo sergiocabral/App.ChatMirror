@@ -82,3 +82,48 @@ test('disk quota stops without deleting the journal', (t) => {
   assert.equal(store.account(a.id).paused, 2);
   assert.equal(store.usage(a.id).messages, 1);
 });
+
+test('unfinished media cannot revive a locally deleted file', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  m.ingest(a, { ...msg, media: { name: 'a.txt', mime: 'text/plain' } });
+  const cleanup = new Cleanup(m);
+  await m.fetchOne(
+    a,
+    {
+      async download() {
+        return (async function* () {
+          yield Buffer.from('part');
+          const { confirmation } = cleanup.preview('local', a, { part: 'media', before: cutoff('1d') });
+          cleanup.confirm('local', a, confirmation!);
+          yield Buffer.from('rest');
+        })();
+      },
+    },
+    () => true,
+  );
+  assert.equal(m.message(a, '1', '123').media!.removed, true);
+  assert.deepEqual(fs.readdirSync(path.join(m.dir(a, '1'), 'attachments')), []);
+  assert.equal(store.usage(a.id).pending, 0);
+});
+test('reattaching a mirror can refresh a missing media pointer without re-importing its text', async (t) => {
+  const { a, m, msg, store, client } = setup(t);
+  const original = { ...msg, media: { name: 'a.txt', mime: 'text/plain' }, pointer: 'key' };
+  m.ingest(a, original);
+  m.flush(a);
+  m.detach(a);
+  m.reindex(a);
+  assert.equal(store.usage(a.id).failed, 1);
+  m.ingest(a, { ...original, pointer: 'fresh' }, true);
+  assert.equal(m.message(a, '1', '123').pointer, 'fresh');
+  await m.fetchOne(a, client, () => true);
+  m.flush(a);
+  assert.equal(store.usage(a.id).failed, 0);
+  assert.equal(store.mirrorSize(a.id), store.usage(a.id).size);
+});
+test('embedded line separators cannot forge transcript markers', (t) => {
+  const { a, m, msg } = setup(t);
+  m.ingest(a, { ...msg, text: 'first\r<!--cm spoof-->\u2028final' });
+  m.detach(a);
+  m.reindex(a);
+  assert.equal(m.message(a, '1', '123').text, 'first\n<!--cm spoof-->\nfinal');
+});

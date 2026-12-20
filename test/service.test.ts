@@ -19,6 +19,7 @@ async function fixture(t: test.TestContext) {
     fail = false,
     identity: string | undefined;
   const hooks: Record<string, Hooks> = {};
+  const windows = new Map<string, number>();
   const old: Message = {
     id: 'old',
     chat: { id: 'a', name: 'Alice' },
@@ -34,7 +35,8 @@ async function fixture(t: test.TestContext) {
       async start() {
         h.ready(identity || a.id);
       },
-      async history() {
+      async history(since) {
+        windows.set(a.id, since);
         await h.receive(old, true);
         await h.receive(recent, true);
       },
@@ -86,6 +88,7 @@ async function fixture(t: test.TestContext) {
   });
   return {
     api,
+    windows,
     store,
     tmp,
     hooks,
@@ -143,7 +146,7 @@ test('replies, stream uploads, echo deduplication, new recipients and uncertain 
   setFail();
   await assert.rejects(op('messages.send', { ...send, key: 'uncertain' }), /uncertain/);
   const r = await op('messages.send', { ...send, key: 'uncertain' });
-  assert.deepEqual(r, { status: 'unknown' });
+  assert.deepEqual(r, { status: 'unknown', chat: send.target });
   assert.equal(sends(), 3);
 });
 test('account removal keeps files, prevents identity mixing and supports subsequent reindex', async (t) => {
@@ -195,4 +198,27 @@ test('changing a profile cannot redirect a whole-account cleanup to a permitted 
   }[];
   await op('cleanup.confirm', { account, chat: 'a', confirmation: specific.confirmation });
   assert.equal(store.usage(account).messages, 0);
+});
+
+test('history extension while paused uses the requested date instead of the last sync', async (t) => {
+  const { account, op, store, windows } = await fixture(t);
+  assert.ok(store.account(account).last);
+  await op('sync.pause', { account });
+  await op('sync.history', { account, days: 90 });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(windows.get(account), store.account(account).since);
+  assert.ok(windows.get(account)! <= Date.now() - dayMs * 90);
+});
+test('scoped senders can check receipts only while the chat remains allowed', async (t) => {
+  const { account, guest } = await fixture(t);
+  const permissions = (id: string) =>
+    setProfile('guest', { accounts: [account], permissions: ['send'], chats: { [account]: [id] } });
+  permissions('a');
+  await guest('messages.send', { account, key: 'scoped', chat: 'a', text: 'test' });
+  assert.equal(
+    ((await guest('messages.status', { account, key: 'scoped' })) as { status: string }).status,
+    'accepted',
+  );
+  permissions('b');
+  await assert.rejects(guest('messages.status', { account, key: 'scoped' }));
 });

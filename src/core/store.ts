@@ -22,7 +22,9 @@ export class Store {
  at INTEGER NOT NULL,day TEXT NOT NULL,data TEXT NOT NULL,pointer TEXT,download TEXT DEFAULT '', bytes INTEGER NOT NULL DEFAULT 0,revision INTEGER NOT NULL DEFAULT 1,
  PRIMARY KEY(account,chat,id));
  CREATE INDEX IF NOT EXISTS daily ON messages(account,chat,day,at);
+ CREATE INDEX IF NOT EXISTS saved_media ON messages(account,bytes) WHERE bytes>0;
  CREATE INDEX IF NOT EXISTS pending ON messages(download,account);
+ CREATE INDEX IF NOT EXISTS bychat ON messages(account,chat,at);
  CREATE INDEX IF NOT EXISTS bytime ON messages(account,at);
  CREATE TABLE IF NOT EXISTS pages(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT,day TEXT,dirty INTEGER DEFAULT 1,size INTEGER DEFAULT 0, PRIMARY KEY(account,chat,day));
  CREATE TABLE IF NOT EXISTS cuts(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT,part TEXT,until INTEGER,PRIMARY KEY(account,chat,part));
@@ -88,6 +90,15 @@ export class Store {
       quota,
     );
     return this.account(id);
+  }
+  mirrorSize(id: string) {
+    return this.one<{ size: number }>(
+      `SELECT
+      coalesce((SELECT sum(size) FROM pages WHERE account=?),0) +
+      coalesce((SELECT sum(bytes) FROM messages WHERE account=? AND bytes>0),0) size`,
+      id,
+      id,
+    )!.size;
   }
   usage(id: string) {
     return this.one<{ size: number; messages: number; pending: number; failed: number }>(

@@ -19,6 +19,8 @@ const factory: Factory = async (a, d, h) =>
     ? new (await import('../providers/telegram.ts')).Telegram(d, h)
     : new (await import('../providers/whatsapp.ts')).WhatsApp(d, h, a.days === 0);
 
+class TemporaryDisconnect extends PublicError {}
+
 type Running = {
   client?: Client;
   status: string;
@@ -143,7 +145,7 @@ export class Sessions {
     const since =
       days === undefined ? a.since : days === 0 ? 0 : Math.min(a.since, Date.now() - days * dayMs);
     this.s.run(
-      "UPDATE accounts SET paused=0,gap='',since=?,days=? WHERE id=?",
+      "UPDATE accounts SET paused=0,gap='',last=0,since=?,days=? WHERE id=?",
       since,
       days === undefined ? a.days : since === 0 ? 0 : Math.max(a.days, days),
       a.id,
@@ -185,7 +187,7 @@ export class Sessions {
     void promise.catch(() => {});
     r.reject = reject;
     const timeout = setTimeout(
-      () => reject(new PublicError('Pairing or connection timed out.')),
+      () => reject(new TemporaryDisconnect('Pairing or connection timed out.')),
       pair ? 300000 : 90000,
     );
     const hooks: Hooks = {
@@ -227,7 +229,11 @@ export class Sessions {
       stopped: (loggedOut) => {
         if (!live()) return;
         if (!r.ready) {
-          reject(new PublicError(loggedOut ? 'Reconnect in the local menu.' : 'Connection failed.'));
+          reject(
+            loggedOut
+              ? new PublicError('Reconnect in the local menu.')
+              : new TemporaryDisconnect('Connection failed.'),
+          );
           return;
         }
         void this.stop(a, false).then(() => this.disconnected(a, loggedOut));
@@ -240,15 +246,16 @@ export class Sessions {
       },
       receive: async (m, history) => {
         if (!active()) throw new PublicError('Sync paused.');
+        const fresh = this.s.account(a.id);
         if (++r.count % 32 === 1) {
-          if (free(home()) < this.s.settings.reserveBytes || !this.m.canWrite(a, 0)) {
+          if (free(home()) < this.s.settings.reserveBytes || !this.m.canWrite(fresh, 0)) {
             this.m.low(a);
             throw new PublicError('Insufficient space.');
           }
         }
-        this.m.ingest(this.s.account(a.id), m, history);
+        this.m.ingest(fresh, m, history);
         if (r.count % 64 === 0) {
-          this.m.flush(a, 4);
+          this.m.flush(fresh, 4);
           await new Promise<void>((ok) => setImmediate(ok));
         }
       },
@@ -257,10 +264,17 @@ export class Sessions {
         const row = this.m.row(a, chat, id);
         return row ? record(row) : undefined;
       },
-      anchors: () =>
-        active()
-          ? this.s.all<Row>('SELECT *,min(at) FROM messages WHERE account=? GROUP BY chat', a.id).map(record)
-          : [],
+      anchors: (chat) => {
+        if (!active()) return [];
+        const rows = chat
+          ? this.s.all<Row>(
+              'SELECT data FROM messages WHERE account=? AND chat=? ORDER BY at LIMIT 1',
+              a.id,
+              chat,
+            )
+          : this.s.all<Row>('SELECT data,min(at) FROM messages WHERE account=? GROUP BY chat', a.id);
+        return rows.map(record);
+      },
       deleted: (chat, ids) => {
         if (active()) this.m.deleted(a, chat, ids);
       },
@@ -288,7 +302,7 @@ export class Sessions {
         if (pair) {
           fs.rmSync(dir, { force: true, recursive: true });
           if (!account.identity) this.s.run('DELETE FROM accounts WHERE id=? AND identity=?', a.id, '');
-        } else this.disconnected(a, error instanceof PublicError);
+        } else this.disconnected(a, error instanceof PublicError && !(error instanceof TemporaryDisconnect));
       }
       throw new PublicError(safeError(error));
     } finally {

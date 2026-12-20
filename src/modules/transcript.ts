@@ -14,6 +14,7 @@ export function mediaName(m: Pick<RecordData, 'chat' | 'id' | 'media'>) {
 }
 function quote(text: string) {
   return text
+    .replace(/\r\n?|[\u2028\u2029]/g, '\n')
     .split('\n')
     .map((line) => '    ' + line)
     .join('\n');
@@ -23,14 +24,17 @@ export function render(m: RecordData) {
   const { chat, text, versions, ...meta } = m;
   const lines: string[] = [];
   const counts: number[] = [];
-  // Only IDs and boundaries are encoded. Bodies remain readable and cannot inject headings.
+  // The encoded metadata never includes message bodies or download keys.
+  const body = (value: string) => {
+    const indented = quote(value);
+    lines.push(indented, '');
+    counts.push(indented.split('\n').length);
+  };
   for (const v of versions) {
     lines.push('Previously observed at ' + new Date(v.at).toISOString(), '');
-    lines.push(quote(v.text), '');
-    counts.push(v.text.split('\n').length);
+    body(v.text);
   }
-  lines.push(quote(text), '');
-  counts.push(text.split('\n').length);
+  body(text);
   const tag = Buffer.from(JSON.stringify([meta, versions.map((v) => v.at), counts])).toString('base64');
   const header = `## ${new Date(m.at).toISOString().slice(11, 19)} UTC — ${escapeTitle(m.mine ? 'Me' : m.from)}`;
   const out = [header, `<!--cm ${tag}-->`, ''];

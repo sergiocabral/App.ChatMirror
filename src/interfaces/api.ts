@@ -165,7 +165,12 @@ export class Api {
     }
     check(permitted(p, v.account), 'Account is outside this profile.');
     const allowed = allowedChats(p, v.account);
-    if (op !== 'chats.list' && op !== 'messages.search' && op !== 'attachments.upload')
+    if (
+      op !== 'chats.list' &&
+      op !== 'messages.search' &&
+      op !== 'attachments.upload' &&
+      op !== 'messages.status'
+    )
       allowChat(p, v.account, v.chat);
     if (op === 'accounts.add') {
       store.add(v.account, v.provider, undefined, v.days, v.quota);
@@ -206,8 +211,11 @@ export class Api {
           message: v.message,
           upload: v.upload,
         });
-      case 'messages.status':
-        return this.messenger.receipt(owner, a, v.key);
+      case 'messages.status': {
+        const receipt = this.messenger.receipt(owner, a, v.key);
+        if (allowed) allowChat(p, a.id, receipt.chat);
+        return receipt;
+      }
       case 'attachments.upload':
         return this.messenger.files.append(owner, a, v.data, v.offset, v.upload, v.name, v.size);
       case 'attachments.download':

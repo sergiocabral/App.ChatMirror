@@ -83,15 +83,18 @@ export class Messenger {
       client === this.sessions.client(this.sessions.s.account(a.id)),
       'Session changed. Resolve the recipient again.',
     );
-    if (file) {
-      check(!file.lock, 'Attachment already in use.');
-      file.lock = true;
-    }
+    if (file) this.files.entry(owner, a, upload!);
     check(
-      s.run("INSERT OR IGNORE INTO requests VALUES(?,?,?,'pending',NULL)", a.id, request, signature)
-        .changes === 1,
+      s.run(
+        "INSERT OR IGNORE INTO requests VALUES(?,?,?,'pending',?)",
+        a.id,
+        request,
+        signature,
+        JSON.stringify({ chat: to.id }),
+      ).changes === 1,
       'Request already in progress.',
     );
+    if (file) file.lock = true;
     let sent: Message;
     try {
       sent = await client.send({ chat: to, text, attachment: file?.file, reply });
@@ -112,7 +115,7 @@ export class Messenger {
     );
     // Use the very same ingestion path as an incoming event. Echoes deduplicate on the provider ID.
     try {
-      m.ingest(a, sent);
+      if (s.account(a.id).active !== -1) m.ingest(a, sent);
     } catch {
       m.gap(a, 'An accepted message is missing locally. Resume history.');
     }

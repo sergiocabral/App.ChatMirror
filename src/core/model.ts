@@ -52,7 +52,7 @@ export type FileInput = { path: string; name: string; mime: string };
 export type Outgoing = { chat: Chat; text: string; attachment?: FileInput; reply?: Message };
 export type Hooks = {
   ready: (identity: string) => void;
-  anchors: () => Message[];
+  anchors: (chat?: string) => Message[];
   get: (chat: string, id: string) => Message | undefined;
   status: (status: string) => void;
   gap: (message: string) => void;
@@ -89,5 +89,5 @@ export const dayMs = 86400000;
 export const isoDay = (date: number) => new Date(date).toISOString().slice(0, 10);
 export const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 export const clean = (value: string) =>
-  value.replace(/[\x00-\x1F\x7F-\x9F\u202a-\u202e\u2066-\u2069]/gu, ' ');
+  value.replace(/[\x00-\x1F\x7F-\x9F\u2028-\u202e\u2066-\u2069]/gu, ' ');
 export const validId = (s: string) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(s);

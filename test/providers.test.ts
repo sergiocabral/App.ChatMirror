@@ -72,3 +72,19 @@ test('Telegram ignores protected and temporary content', () => {
     assert.equal(telegramMessage({ ...normal, ...property } as unknown as Message), undefined);
   }
 });
+
+test('normal document wrappers preserve captions and never reveal nested view-once media', () => {
+  const outer = { key: { id: 'doc', remoteJid: 'chat@g.us' }, messageTimestamp: 123456 };
+  const content = { documentMessage: { caption: 'Report', fileName: 'a.pdf' } };
+  assert.equal(
+    whatsappMessage({ ...outer, message: { documentWithCaptionMessage: { message: content } } })?.text,
+    'Report',
+  );
+  assert.equal(
+    whatsappMessage({
+      ...outer,
+      message: { documentWithCaptionMessage: { message: { viewOnceMessage: { message: content } } } },
+    }),
+    undefined,
+  );
+});

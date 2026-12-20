@@ -6,7 +6,6 @@ import {
   useSqliteAuthState,
   DisconnectReason,
   downloadMediaMessage,
-  normalizeMessageContent,
   proto,
   jidNormalizedUser,
   Browsers,
@@ -53,17 +52,29 @@ export function whatsappMessage(raw: WAMessage): Message | undefined {
   const k = raw.key,
     original = raw.message;
   if (!k?.id || !k.remoteJid || k.remoteJid === 'status@broadcast' || !original) return;
-  if (
-    original.ephemeralMessage ||
-    original.viewOnceMessage ||
-    original.viewOnceMessageV2 ||
-    original.viewOnceMessageV2Extension ||
-    original.protocolMessage ||
-    original.editedMessage
-  )
-    return;
-  const b = normalizeMessageContent(original);
-  if (!b) return;
+  // Only unwrap normal containers. The general-purpose normalizer also unwraps restricted messages.
+  let b = original;
+  for (let i = 0; i < 5; i++) {
+    if (
+      b.ephemeralMessage ||
+      b.viewOnceMessage ||
+      b.viewOnceMessageV2 ||
+      b.viewOnceMessageV2Extension ||
+      b.protocolMessage ||
+      b.editedMessage ||
+      b.groupStatusMessage ||
+      b.groupStatusMessageV2
+    )
+      return;
+    const wrapped =
+      b.documentWithCaptionMessage ||
+      b.associatedChildMessage ||
+      b.audioStickerMessage ||
+      b.pollCreationOptionImageMessage;
+    if (!wrapped) break;
+    if (!wrapped.message || i === 4) return;
+    b = wrapped.message;
+  }
   const file = b.imageMessage || b.audioMessage || b.videoMessage || b.documentMessage || b.stickerMessage;
   const ctx = (file || b.extendedTextMessage)?.contextInfo;
   if (ctx?.expiration || (file && 'viewOnce' in file && file.viewOnce)) return;
@@ -117,6 +128,7 @@ export class WhatsApp implements Client {
   connected = false;
   all: boolean;
   tail = Promise.resolve();
+  earliest = new Map<string, number>();
   constructor(dir: string, hooks: Hooks, all = false) {
     this.dir = dir;
     this.hooks = hooks;
@@ -188,7 +200,11 @@ export class WhatsApp implements Client {
           for (const raw of messages) {
             if (!current()) break;
             const m = whatsappMessage(raw);
-            if (m) await this.hooks.receive(m, history);
+            if (m) {
+              if (history && m.at > 0)
+                this.earliest.set(m.chat.id, Math.min(m.at, this.earliest.get(m.chat.id) ?? Infinity));
+              await this.hooks.receive(m, history);
+            }
           }
         })
         .catch(() => {
@@ -246,19 +262,21 @@ export class WhatsApp implements Client {
     const socket = this.socket!;
     const anchors = this.hooks.anchors().filter((m) => m.at > since && !m.chat.id.endsWith('@newsletter'));
     for (const anchor of anchors) {
+      const reached = () => (this.earliest.get(anchor.chat.id) ?? Infinity) <= since;
       let start = anchor;
-      while (!this.closed && this.connected && start.at > since) {
+      while (!this.closed && this.connected && start.at > since && !reached()) {
         try {
           await socket.fetchMessageHistory(50, key(start), start.at);
           let older: Message | undefined;
           for (let i = 0; i < 10 && !this.closed; i++) {
             await wait(500);
             await this.tail;
-            older = this.hooks.anchors().find((m) => m.chat.id === start.chat.id && m.at < start.at);
+            if (reached()) break;
+            older = this.hooks.anchors(start.chat.id).find((m) => m.at < start.at);
             if (older) break;
           }
           if (!older) {
-            if (!this.closed) this.hooks.gap('Older phone history unavailable or incomplete.');
+            if (!this.closed && !reached()) this.hooks.gap('Older phone history unavailable or incomplete.');
             break;
           }
           start = older;
