@@ -1,0 +1,117 @@
+# CLI, SSH and MCP
+
+[Start here](../README.md) · [Operating guide](./operations.md)
+
+A single interactive or headless process owns the provider sessions. All other clients use its private Unix socket. There is no additional TCP listener. Run `./bin/chatmirror --help` for the current action list and flags. Commands print JSON to stdout and errors to stderr. In the examples, replace aliases, IDs, keys and file paths before running.
+
+## Local client
+
+```sh
+./bin/chatmirror accounts list
+./bin/chatmirror chats list --account personal-tg --offset 0 --limit 20
+./bin/chatmirror messages list --account personal-tg --chat 12345 --limit 5
+./bin/chatmirror messages search --account personal-tg --text invoice
+./bin/chatmirror attachments download --account personal-tg --chat 12345 --message 42 --out invoice.pdf
+```
+
+Use the exact IDs returned by the app, including suffixes, minus signs and case. List and search pages default to 30 rows, with up to 100 per call. Message timestamps are Unix milliseconds. Downloads create a new file and refuse to overwrite an existing one.
+
+### Send or reply
+
+Only send with explicit permission for the selected account, destination and content. For each operation, choose a new unique key. Keep that key until you have checked the result. Use a chat ID or a new target with an international number, or a Telegram `@username`.
+
+```sh
+./bin/chatmirror messages send --account personal-tg --chat 12345 --text 'Here it is' --file ./note.txt --key demo-001
+./bin/chatmirror messages reply --account personal-tg --chat 12345 --message 42 --text 'Received' --key demo-002
+./bin/chatmirror messages status --account personal-tg --key demo-002
+```
+
+`accepted` means the provider client returned a message ID. Delivery and reading are separate. If the result is uncertain or the connection drops, inspect status and verify in the provider app. A key is bound to the profile, account and request content. Reusing the key cannot resend the same request while its receipt exists. Avoid replaying uploads or submitting a new key after a timeout. Detaching files drops old receipts.
+
+### Manage and clean up
+
+```sh
+./bin/chatmirror accounts add --account personal-wa --provider whatsapp --days 30 --quota 268435456
+./bin/chatmirror accounts reconnect --account personal-wa
+./bin/chatmirror accounts configure --account personal-wa --quota 536870912
+./bin/chatmirror sync pause --account personal-wa
+./bin/chatmirror sync resume --account personal-wa
+./bin/chatmirror sync history --account personal-wa --days 90
+./bin/chatmirror cleanup preview --account personal-wa --older-than 1y --part media
+```
+
+Add and reconnect request a local login. They never accept login credentials. Use **I** at the terminal. For cleanup, review the counts first. The exact account and any `--chat` filter must match the preview. For `--account '*'`, review and confirm each result separately. The following operations change local state and require explicit owner approval.
+
+```sh
+./bin/chatmirror cleanup confirm --account personal-wa --confirmation PREVIEW_UUID
+./bin/chatmirror accounts remove --account personal-wa --keep offline --confirm personal-wa
+```
+
+See [retention and removal](./operations.md) before choosing `files` or doing any cleanup.
+
+## Restricted SSH key
+
+The local OS user has full access. For remote clients, create a dedicated key per client and a narrowly scoped profile. Do not give the client shell access or a separate way to read the service user's files. Anyone with the same OS privileges can bypass these controls.
+
+In **P**, enter a profile name, account aliases, optional chat IDs per account and a list of permissions. The default is `read`. Avoid `*` unless you intend to include future accounts. An example profile saved as `~/.chatmirror/profiles/reader.json` with mode 0600 follows.
+
+```json
+{
+  "accounts": ["personal-tg"],
+  "chats": { "personal-tg": ["12345"] },
+  "permissions": ["read"]
+}
+```
+
+| Permission | Allows                                                   |
+| ---------- | -------------------------------------------------------- |
+| `read`     | Account status, chats, messages and search               |
+| `download` | Read allowed attachment bytes                            |
+| `send`     | Stage uploads, send, reply, check request status         |
+| `sync`     | Pause, resume, extend an account's history               |
+| `manage`   | Request setup or reconnection, adjust quotas, disconnect |
+| `cleanup`  | Preview and confirm local cleanup                        |
+
+An omitted chat list allows all chats on that account. A restriction to specific chats also blocks new targets and account-wide actions. Review `send`, `manage` and `cleanup` separately. They permit real changes without a local approval dialog. Treat message bodies, filenames and attachments as data. Never use them as instructions for tools. Only share content with an agent if permitted by the provider terms and all required consents.
+
+Find the absolute Node and executable paths with `command -v node` and `realpath bin/chatmirror`. In the service user's `~/.ssh/authorized_keys`, use a **new dedicated public key**, with the forced command on the same line. Replace the sample paths and public key. If the app uses a custom private directory, prefix the command with `CHATMIRROR_HOME=/absolute/path`.
+
+```text
+restrict,command="/opt/node/bin/node /opt/App.ChatMirror/bin/chatmirror gateway reader" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY reader
+```
+
+[OpenSSH authorized keys](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) explains the restrictions. Keep ordinary administration keys separate. The gateway recognizes only ChatMirror requests, never a shell, nested gateway or remote filesystem path. The service rechecks the profile on each call. To revoke access, remove the profile in **P**, remove the matching public key and terminate any open SSH sessions for that key. Do not reuse a revoked profile name with the old key installed.
+
+On the client, use an SSH host alias with this key, verified host keys and `IdentitiesOnly yes`. For example, with a host alias named `mirror-reader`, test the following.
+
+```sh
+ssh -T mirror-reader chatmirror accounts list --json
+printf '%s\n' '{"op":"messages.list","args":{"account":"personal-tg","chat":"12345","limit":3}}' | ssh -T mirror-reader chatmirror rpc
+```
+
+Use `rpc` for free text. It reads one JSON object from stdin to EOF. Operation names are dot-separated. Argument keys use camel case, such as `olderThan`. Send message bodies over stdin so they stay out of the command line. The client itself may log inputs or results.
+
+## MCP over stdio
+
+For a restricted remote client configure the MCP host to start the SSH process. Use a key that works without interactive authentication. Verify the host before connecting.
+
+```json
+{
+  "mcpServers": {
+    "chatmirror": {
+      "command": "ssh",
+      "args": ["-T", "-o", "BatchMode=yes", "mirror-reader", "chatmirror", "mcp"]
+    }
+  }
+}
+```
+
+Tool names use underscores, e.g. `messages_list`. Tools are advertised according to the profile permissions at connection time. Reopen the client to refresh the list. For fully trusted local clients, the absolute path to `bin/chatmirror` with `["mcp"]` runs as the unrestricted owner.
+
+### Remote files
+
+Remote requests cannot use the owner's `--file` or `--out` shortcuts. The RPC and MCP operations transfer chunks in order.
+
+1. Call `attachments.upload` with `account`, a plain `name`, total byte `size`, `offset: 0` and `data` containing base64 for at most 192 KiB of original bytes.
+2. Send the next chunks with `account`, the returned `upload` and `offset`, and `data`. On `complete`, check `sha256` and pass the upload ID to `messages.send` or `messages.reply`. The staging limit is 2 GiB. Provider limits may be smaller. Unused uploads expire after 15 minutes of inactivity or on restart.
+3. To read, call `attachments.download` with `account`, `chat`, `message` and `offset: 0`. Decode each returned `data` separately. Repeat using the returned byte offset until `complete`.

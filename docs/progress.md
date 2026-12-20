@@ -4,3 +4,4 @@
 - Daily projections, attachment downloads, reindexing and three cleanup modes. Verified with synthetic messages.
 - Independent provider adapters and session lifecycle. SQLite initialization and content filtering checked offline. Real pairings remain a separate test.
 - Terminal and headless modes share a private socket. Tested three simulated accounts, scoped permissions, retries, uncertain sends and the SSH gateway with a local throwaway server.
+- Documented the interactive and headless workflows, private storage, cleanup semantics and remote access. Continuous verification uses synthetic data only.

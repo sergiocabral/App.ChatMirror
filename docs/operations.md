@@ -1,0 +1,59 @@
+# Operating guide
+
+[Start here](../README.md) · [Remote clients](./remote.md)
+
+## Storage and privacy
+
+`CHATMIRROR_HOME` selects the private directory. Set it consistently in the app and every local client, including SSH forced commands. It defaults to `~/.chatmirror`. Use a dedicated, local, owner-only directory. Startup sets directory permissions to 0700. Never set this variable to your home directory or an existing shared folder.
+
+| Location           | Contents                                                                          |
+| ------------------ | --------------------------------------------------------------------------------- |
+| `settings.json`    | Absolute default mirror parent and global `reserveBytes`                          |
+| `database.sqlite`  | Accounts, local message index, queued media, cleanup boundaries and send receipts |
+| `sessions/<alias>` | Provider credentials, keys and Telegram app configuration                         |
+| `profiles/*.json`  | Permissions for restricted clients                                                |
+| `control.sock`     | Live owner-only Unix socket                                                       |
+| `uploads/`         | Short-lived files staged for sending                                              |
+
+Each account uses a separate mirror directory. The default is `~/ChatMirror/<WhatsApp or Telegram>/<alias>`. A new destination must be empty, outside the clone, other accounts and private storage. Use real paths without symlinks. Keep the mirror writable only by the app owner. If a reader needs direct filesystem access, expose only the intended exported files read-only. Direct readers bypass application permissions.
+
+The mirror includes a manifest tying it to the original provider identity. Conversation folders get a stable suffix from the chat ID and keep their original names. `contact.json` carries chat metadata. Each UTC day has an ordered Markdown page. Indented text is message content. Hidden comments carry boundaries and metadata used for reindexing. Leave these files unchanged. Write notes elsewhere. The app records observed edits and source deletions, retaining previously observed versions until local cleanup.
+
+The local database, media and sessions are sensitive. Use an encrypted disk and appropriate backups. Stop the process cleanly before copying private state and mirror folders together. Keep only one live instance of each session. No service or login key is installed automatically.
+
+## History, disk and recovery
+
+- The initial date is computed once per account. For example, 30 days means the preceding 30 × 24 hours when registered. An explicit history extension moves the boundary further back. It never shortens the archive. Zero requests everything available.
+- Telegram iterates cloud dialogs and recent messages, including archived dialogs, and overlaps the last completed pass on reconnect. Secret chats are outside this client. Protected and temporary messages identified by the provider are skipped.
+- WhatsApp delivers [linked-device history](https://baileys.wiki/advanced/history-sync) and may allow requests for older batches from known messages. Keep the phone online for initial sync. Requested days cannot force WhatsApp to supply missing chats or limit its initial network payload. View-once and disappearing content identified by the adapter is skipped.
+- Unsupported message types can appear as labels. Attachments are queued individually and written through temporary files. `pending` and `failed` count attachments. `last` records the last finished history pass. Always check `issue` too. Neither a completed pass nor an empty queue proves full coverage.
+- The default free-space reserve is 1 GiB. Quota is per account, in MiB in the menu and bytes in the CLI. Zero quota disables that limit. Usage counts generated pages and downloaded media. Leave room for the private index, sessions, metadata, temporary files and filesystem overhead. These safeguards are best effort.
+- When space runs low the account pauses. Use **D** to inspect, free space or adjust **C**, then **S → R**. **S → P** pauses without logging out. Failed attachments can be retried if the provider still offers them. Keep the archive mounted before startup and avoid unplugging it while writing.
+- A network interruption can trigger a retry. If a login is required, use **I** in the interactive menu. When running headless, stop it first and reopen `npm start` with the same private directory. Check your linked devices in the provider if authorization failed.
+
+## Local cleanup
+
+Choose **L**, an account or `*`, optionally one conversation, then the cutoff and which content to remove. Review the exact UTC boundary, affected messages, attachments and estimated bytes. Type the alias for each account to confirm. Leave it blank to skip.
+
+| Option  | Effect on records strictly before the cutoff                                 |
+| ------- | ---------------------------------------------------------------------------- |
+| `text`  | Remove text, captions and older text versions. Keep media if present.        |
+| `media` | Remove local attachments and pending downloads. Retain text where available. |
+| `all`   | Remove both parts of each selected message.                                  |
+
+Use `30d`, `90d`, `1y`, another positive number of days, or `YYYY-MM-DD` for midnight UTC. The preview lasts five minutes and expires if the selection changes. Cleanup is local and irreversible. Its boundary prevents later sync from restoring the removed parts, including previously unseen messages older than the boundary. It does not schedule future cleanup or delete anything at the provider. File recovery from disk, SQLite free pages and older backups is outside this feature.
+
+## Disconnect an account
+
+Use **R**, choose the retention mode, then repeat the alias. The app attempts provider logout and removes the local login. Check linked devices manually if logout could not be verified.
+
+- `offline` keeps the index searchable, including downloaded attachments.
+- `files` keeps exported files and the account binding, drops the searchable conversation index and send receipts, and stops managing the files. Reconnect the same identity under the original alias using **I** to rebuild the index. Old download keys may no longer be available.
+
+## Pilot with test accounts
+
+1. Link one spare account per provider with a one-day window and 256 MiB per account. Verify the names and statuses using **D**. Confirm both accounts reconnect after a clean exit and restart.
+2. Use a conversation you control. Send a unique text and a harmless small file from the phone. Verify the daily page and compare the saved file. Photos sent as photos can be recompressed by the provider.
+3. With the recipient's consent, use **M** to reply, then send a small document. Confirm receipt from the phone and one local entry per message. Keep the operation key if delivery is uncertain.
+4. Pause one account, check that the other still updates, then resume. Check for missing media or history warnings.
+5. Preview cleanup without confirming it on any real account. Test irreversible operations only on disposable data. Revoke any test profiles and linked devices you no longer need.
