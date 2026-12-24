@@ -43,6 +43,41 @@ export class Sessions {
   factory: Factory;
   timer?: NodeJS.Timeout;
   closing = false;
+  maintenance?: Promise<void>;
+  stopping = new Set<string>();
+  async exclusive(a: Account, apply: () => string) {
+    const entry = this.clients.get(a.id);
+    check(
+      !this.closing &&
+        !this.maintenance &&
+        !this.stopping.has(a.id) &&
+        (!entry || (entry.ready && !entry.syncing && !entry.busy)),
+      'Account is busy. Wait for connection, import and transfers to finish.',
+    );
+    const done = Promise.withResolvers<void>();
+    this.maintenance = done.promise;
+    let current = a.id;
+    const reconnect = !!entry || this.retry.has(a.id);
+    try {
+      const stopped = await this.stop(a, false);
+      check(!entry || stopped, 'Could not close the provider safely.');
+      check(!this.closing, 'ChatMirror is stopping.');
+      current = apply();
+      if (current !== a.id) {
+        const status = this.states.get(a.id);
+        this.states.delete(a.id);
+        if (status) this.states.set(current, status);
+        this.attempts.delete(a.id);
+      }
+    } finally {
+      this.maintenance = undefined;
+      done.resolve();
+      if (reconnect && !this.closing && !this.s.one('SELECT id FROM maintenance')) {
+        const fresh = this.s.account(current);
+        if (fresh.active === 1 && !fresh.paused) void this.connect(fresh).catch(() => {});
+      }
+    }
+  }
   constructor(store: Store, create: Factory = factory) {
     this.s = store;
     this.m = new Mirror(store);
@@ -71,6 +106,7 @@ export class Sessions {
     };
   }
   tick() {
+    if (this.maintenance || this.s.one('SELECT id FROM maintenance')) return;
     for (const a of this.s.accounts()) {
       if (a.active < 0 || !a.identity) continue;
       const entry = this.clients.get(a.id);
@@ -108,6 +144,7 @@ export class Sessions {
     this.retry.delete(a.id);
     const r = this.clients.get(a.id);
     if (!r) return false;
+    this.stopping.add(a.id);
     r.stopping = true;
     this.clients.delete(a.id);
     r.reject?.(new PublicError('Session closed.'));
@@ -116,6 +153,8 @@ export class Sessions {
       return !!r.client;
     } catch {
       return false;
+    } finally {
+      this.stopping.delete(a.id);
     }
   }
   async remove(a: Account, files: boolean) {
@@ -175,6 +214,8 @@ export class Sessions {
   }
   async connect(account: Account, pair?: Pair) {
     let a = account;
+    check(!this.maintenance || !pair, 'Maintenance in progress.');
+    check(this.s.account(a.id).root === a.root, 'Account changed. Select it again.');
     check(!this.clients.has(a.id) && !this.closing, 'Account already connected or connecting.');
     clearTimeout(this.retry.get(a.id));
     this.retry.delete(a.id);
@@ -372,6 +413,7 @@ export class Sessions {
   }
   async shutdown() {
     this.closing = true;
+    await this.maintenance;
     clearInterval(this.timer);
     for (const timeout of this.retry.values()) clearTimeout(timeout);
     await Promise.all(

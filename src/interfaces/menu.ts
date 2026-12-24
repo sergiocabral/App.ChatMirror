@@ -97,6 +97,23 @@ export async function menu(api: Api) {
     await s.connect(a, opts);
     console.log('Connected. History synchronization runs in the background.');
   }
+  async function newAlias() {
+    console.log(
+      wrap(
+        'Aliases are local and shared across providers. Try demo-wa and demo-tg. The alias determines the suggested mirror folder.',
+      ),
+    );
+    for (;;) {
+      const id = await ask('New alias (Enter to cancel): ');
+      if (!id) return;
+      try {
+        store.validateAlias(id);
+        return id;
+      } catch (e) {
+        console.log(wrap(safeError(e)));
+      }
+    }
+  }
   async function add() {
     const choice = await ask('[1] WhatsApp  [2] Telegram  [Enter] Cancel: ');
     if (!choice) return;
@@ -104,8 +121,9 @@ export async function menu(api: Api) {
     const provider = choice === '1' ? 'whatsapp' : 'telegram';
     if (provider === 'whatsapp') console.log('Unofficial client. WhatsApp may restrict or ban accounts.');
     else console.log('Use only authorized content. Check Telegram API terms before enabling agent access.');
-    const alias = await ask('Account alias (letters, digits, - or _): ');
-    const suggested = path.join(store.settings.mirror, choice === '1' ? 'WhatsApp' : 'Telegram', alias);
+    const alias = await newAlias();
+    if (!alias) return;
+    const suggested = store.suggested(alias, provider);
     const root = await ask('Mirror directory [' + clean(suggested) + ']: ');
     const days = await num('Initial history in days (0 = all available)', 30);
     const quota = await num('Mirror quota in MiB (0 = no account limit)', 0);
@@ -139,7 +157,13 @@ export async function menu(api: Api) {
     const permissions = list((await ask('Permissions [read]: ')) || 'read') as Right[];
     check(permissions.every((p) => rights.includes(p)) && accounts.length, 'Invalid profile.');
     show({ name, accounts, chats, permissions });
-    if (await yes('Save profile?')) setProfile(name, { accounts, chats, permissions });
+    if (await yes('Save profile?')) {
+      check(
+        !s.maintenance && accounts.every((id) => id === '*' || store.accounts().some((a) => a.id === id)),
+        'Account changed or unavailable.',
+      );
+      setProfile(name, { accounts, chats, permissions });
+    }
   }
   async function browse(
     action: 'chats.list' | 'messages.list' | 'messages.search',
@@ -233,6 +257,31 @@ export async function menu(api: Api) {
   }
   async function configure() {
     const a = await account();
+    const choice = (await ask('[R] Rename alias  [S] Storage  [Enter] Cancel: ')).toLowerCase();
+    if (choice === 'r') {
+      const id = await newAlias();
+      if (!id) return;
+      const args = { account: a.id, newAlias: id };
+      const plan = (await call('accounts.rename', args)) as {
+        root: string;
+        moveDefault: boolean;
+        confirmation: string;
+      };
+      console.log(a.id + ' → ' + id);
+      console.log(
+        wrap(
+          plan.moveDefault
+            ? 'Move mirror from ' + a.root + ' to ' + plan.root
+            : 'Keep custom mirror at ' + a.root,
+        ),
+      );
+      if (await yes('Rename, update profiles and reconnect if running?')) {
+        await call('accounts.rename', { ...args, confirmation: plan.confirmation });
+        console.log('Renamed ' + a.id + ' → ' + id);
+      }
+      return;
+    }
+    if (choice !== 's') return;
     const quota = await num('Quota in MiB (0 = unlimited)', a.quota / 1024 ** 2);
     const reserve = await num('Global free space reserve in MiB', store.settings.reserveBytes / 1024 ** 2);
     store.settings.reserveBytes = reserve * 1024 ** 2;

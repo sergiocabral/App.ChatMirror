@@ -18,7 +18,7 @@ export async function mcp(profile: string) {
         inputSchema: action.schema,
         annotations: {
           readOnlyHint: ['read', 'download'].includes(action.right) || method.endsWith('.preview'),
-          destructiveHint: ['cleanup.confirm', 'accounts.remove'].includes(method),
+          destructiveHint: ['cleanup.confirm', 'accounts.remove', 'accounts.rename'].includes(method),
           openWorldHint: true,
         },
       },

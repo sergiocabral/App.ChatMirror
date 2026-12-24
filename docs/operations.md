@@ -92,3 +92,18 @@ Use **R**, choose the retention mode, then repeat the alias. The app attempts pr
 4. From the other test account, react to the original message. Verify a single summary and history entry. Change the emoji, then remove it, checking the page between steps. Compare with `messages list`. On Telegram, expect only the snapshots delivered.
 5. Pause one account, check that the other still updates, then resume. Check for missing media or history warnings.
 6. Preview cleanup without confirming it on any real account. Test irreversible operations only on disposable data. Revoke any test profiles and linked devices you no longer need.
+
+## Account aliases
+
+Each alias is unique across WhatsApp and Telegram, ignoring case. Use 1–48 ASCII letters, digits, hyphens or underscores, starting with a letter or digit. For example, use `demo-wa` and `demo-tg`. **Add** checks before asking for storage settings. **Connect** signs an existing account back in.
+
+Use **Configure → Rename alias** or the following commands with `manage` and unrestricted access to this account. Review the preview and use its single-use confirmation within five minutes.
+
+```sh
+chatmirror accounts rename --account demo --new-alias demo-wa
+chatmirror accounts rename --account demo --new-alias demo-wa --confirmation TOKEN
+```
+
+The standard provider directory moves to the new alias. A custom mirror stays in place. The private session moves with the alias. Existing explicit profile scopes follow it, while wildcard grants still include future accounts. The operation refuses pre-existing destinations or grants for the new alias. Wait for any active transfers and imports first. A running account briefly disconnects and reconnects using its saved login. Paused and offline accounts keep their state.
+
+After an interruption, start the same installation with the same private storage and mirror mounted. Recovery runs before synchronization. Keep the index, profiles, sessions and mirror together in backups.

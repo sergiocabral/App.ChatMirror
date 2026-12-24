@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { check, providers, PublicError } from '../core/model.ts';
+import { check, providers, PublicError, type Account } from '../core/model.ts';
 import { access, allowChat, allowedChats, permitted, type Right } from '../core/access.ts';
+import { renamePlan, rename } from '../modules/aliases.ts';
+import { Previews } from '../core/maintenance.ts';
 import { Sessions } from '../core/sessions.ts';
 import { Cleanup, cutoff } from '../modules/cleanup.ts';
 import { Messenger } from '../modules/messenger.ts';
@@ -49,6 +51,12 @@ add(
   'manage',
   'Disconnect and delete local login. Preserve offline archive or detach files. Requires explicit owner intent.',
   { account, keep: z.enum(['offline', 'files']), confirm: str.describe('Repeat the account alias') },
+);
+add(
+  'accounts.rename',
+  'manage',
+  'Preview an alias change. Pass the returned confirmation within five minutes to apply.',
+  { account, newAlias: str, confirmation: str.optional() },
 );
 add('accounts.configure', 'manage', 'Update disk quota in bytes.', { account, quota });
 add('chats.list', 'read', 'List synchronized contacts and conversations.', { account, ...page });
@@ -126,7 +134,31 @@ export class Api {
     this.cleanup = new Cleanup(sessions.m);
     this.messenger = new Messenger(sessions);
   }
-  async call(owner: string, op: string, input: unknown): Promise<unknown> {
+  previews = new Previews();
+  calls = 0;
+  async call(owner: string, op: string, input: unknown) {
+    check(
+      !this.sessions.maintenance && !this.sessions.s.one('SELECT id FROM maintenance'),
+      'Maintenance in progress or recovery required.',
+    );
+    this.calls++;
+    try {
+      return await this.execute(owner, op, input);
+    } finally {
+      this.calls--;
+    }
+  }
+  private async maintenance(a: Account, commit: () => string) {
+    this.messenger.files.reap();
+    check(
+      this.calls === 1 && ![...this.messenger.files.pending.values()].some((u) => u.account === a.id),
+      'Wait for pending requests or uploads to finish.',
+    );
+    await this.sessions.exclusive(a, commit);
+    this.cleanup.tokens.clear();
+    this.previews.pending.clear();
+  }
+  private async execute(owner: string, op: string, input: unknown): Promise<unknown> {
     const p = access(owner);
     check(Object.hasOwn(actions, op), 'Unknown operation.');
     const { schema, right } = actions[op];
@@ -178,6 +210,25 @@ export class Api {
     }
     const a = store.account(v.account);
     switch (op) {
+      case 'accounts.rename': {
+        const plan = renamePlan(store, a, v.newAlias);
+        const confirmation = this.previews.verify({ owner, plan }, v.confirmation);
+        if (!confirmation) {
+          await this.maintenance(a, () => {
+            const current = renamePlan(store, store.account(a.id), v.newAlias);
+            check(JSON.stringify(current) === JSON.stringify(plan), 'Preview changed. Preview again.');
+            return rename(store, current);
+          });
+        }
+        return {
+          account: a.id,
+          newAlias: plan.newAlias,
+          moveDefault: plan.moveDefault,
+          ...(owner === 'owner' ? { oldRoot: a.root, root: plan.root } : {}),
+          confirmation,
+          renamed: !confirmation,
+        };
+      }
       case 'accounts.configure':
         store.run('UPDATE accounts SET quota=? WHERE id=?', v.quota, a.id);
         return s.status(store.account(a.id));
