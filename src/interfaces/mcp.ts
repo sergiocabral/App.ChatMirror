@@ -10,14 +10,17 @@ export async function mcp(profile: string) {
   const invoke = rpc(profile);
   const rights = access(profile).permissions;
   for (const [method, action] of Object.entries(actions)) {
-    if (!rights.includes(action.right)) continue;
+    if (!rights.includes(action.right) || (method === 'chats.map' && profile !== 'owner')) continue;
     server.registerTool(
       method.replace('.', '_'),
       {
         description: action.description,
         inputSchema: action.schema,
         annotations: {
-          readOnlyHint: ['read', 'download'].includes(action.right) || method.endsWith('.preview'),
+          readOnlyHint:
+            ['read', 'download'].includes(action.right) ||
+            method.endsWith('.preview') ||
+            method === 'chats.map',
           destructiveHint: ['cleanup.confirm', 'accounts.remove', 'accounts.rename'].includes(method),
           openWorldHint: true,
         },

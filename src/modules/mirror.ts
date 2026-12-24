@@ -14,6 +14,7 @@ import {
   type RecordData,
 } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
+import { canonical, normalized, pairFor, verifiedTitle } from './addresses.ts';
 import { applyReaction } from './reactions.ts';
 import { mediaName, parsePage, render } from './transcript.ts';
 
@@ -30,7 +31,7 @@ export type Row = {
   download: string;
 };
 export type Part = 'media' | 'text' | 'all';
-type Room = { chat: string; name: string; phone: string; kind: string; folder: string };
+export type Room = { chat: string; name: string; phone: string; kind: string; folder: string };
 type Page = { chat: string; day: string; size: number };
 export const asChat = (c: Room): Chat => ({
   id: c.chat,
@@ -46,6 +47,8 @@ export class Mirror {
     this.store = store;
   }
   contact(a: Account, c: Chat) {
+    const pair = pairFor(this.store, a, c.id);
+    if (pair) c = normalized(this.store, a, c);
     this.store.run(
       `INSERT INTO chats VALUES(?,?,?,?,?,?) ON CONFLICT(account,chat) DO UPDATE SET
   name=CASE WHEN excluded.name=excluded.chat THEN chats.name ELSE excluded.name END,
@@ -55,10 +58,11 @@ export class Mirror {
       clean(c.name || c.id),
       c.phone || null,
       c.kind || null,
-      title(c),
+      pair ? verifiedTitle(c) : title(c),
     );
   }
   room(a: Account, id: string) {
+    check(canonical(this.store, a, id) === id, 'Retired chat ID. Refresh chats list and use the current ID.');
     const c = this.store.one<Room>('SELECT * FROM chats WHERE account=? AND chat=?', a.id, id);
     check(c, 'Conversation not found.');
     return c;
@@ -69,7 +73,12 @@ export class Mirror {
     return directory(within(a.root, room.folder));
   }
   row(a: Account, chat: string, id: string) {
-    return this.store.one<Row>('SELECT * FROM messages WHERE account=? AND chat=? AND id=?', a.id, chat, id);
+    return this.store.one<Row>(
+      'SELECT * FROM messages WHERE account=? AND chat=? AND id=?',
+      a.id,
+      canonical(this.store, a, chat),
+      id,
+    );
   }
   message(a: Account, chat: string, id: string): Message {
     const row = this.row(a, chat, id);
@@ -111,6 +120,12 @@ export class Mirror {
     )
       return;
     const { pointer, ...v } = input;
+    const pair = pairFor(this.store, a, v.chat.id);
+    if (pair) {
+      v.chat = normalized(this.store, a, v.chat);
+      if (v.senderId === pair.phone) v.senderId = pair.lid;
+      if (v.from === pair.phone) v.from = pair.lid;
+    }
     const before = this.row(a, v.chat.id, v.id);
     if (before) {
       const old = record(before);
@@ -160,6 +175,13 @@ export class Mirror {
   react(a: Account, chat: string, id: string, change: ReactionChange) {
     const row = this.row(a, chat, id);
     if (!row) return false;
+    chat = row.chat;
+    if (
+      change.type === 'actor' &&
+      change.actor.id !== chat &&
+      canonical(this.store, a, change.actor.id) === chat
+    )
+      change = { ...change, actor: { ...change.actor, id: chat } };
     const m = record(row);
     if (m.trimmed || m.deleted || this.cut(a, chat, 'text', row.at)) return true;
     if (applyReaction(m, change)) this.save(a, m, row.pointer, row.download, row.bytes);

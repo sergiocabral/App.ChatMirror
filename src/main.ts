@@ -1,6 +1,6 @@
 import { Store } from './core/store.ts';
 import { Sessions } from './core/sessions.ts';
-import { PublicError, safeError } from './core/model.ts';
+import { check, PublicError, safeError } from './core/model.ts';
 import { Api } from './interfaces/api.ts';
 import { listen } from './interfaces/ipc.ts';
 import { cli } from './interfaces/cli.ts';
@@ -9,6 +9,32 @@ import { menu } from './interfaces/menu.ts';
 process.umask(0o077);
 async function run() {
   const args = process.argv.slice(2);
+  // Local owner only. Acquire the same socket lock as the sync service, but
+  // never connect a provider or accept RPC while rebuilding the archive.
+  if (args[0] === 'chats' && args[1] === 'consolidate') {
+    const flags = args.slice(2).filter((x) => x !== '--json');
+    check(
+      flags[0] === '--account' &&
+        flags[1] &&
+        (flags.length === 2 || (flags.length === 4 && flags[2] === '--confirmation' && flags[3])),
+      'Use chats consolidate --account ALIAS [--confirmation TOKEN].',
+    );
+    const lock = await listen(() => {
+      throw new PublicError('Offline maintenance in progress.');
+    });
+    try {
+      const { consolidate } = await import('./modules/consolidate.ts');
+      const store = new Store();
+      try {
+        console.log(JSON.stringify(consolidate(store, store.account(flags[1]), flags[3])));
+      } finally {
+        store.close();
+      }
+    } finally {
+      lock.close();
+    }
+    return;
+  }
   if (args.length && args[0] !== '--headless') {
     await cli(args);
     return;

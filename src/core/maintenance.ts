@@ -67,10 +67,18 @@ export function recover(s: Store) {
   }
   s.run('DELETE FROM maintenance WHERE id=1');
 }
-export function commitMaintenance(s: Store, plan: Plan, update: () => void) {
+export function commitMaintenance(s: Store, plan: Plan, update: () => void, prepare?: () => void) {
   check(!s.one('SELECT id FROM maintenance'), 'Maintenance recovery required. Restart ChatMirror.');
-  s.run('INSERT INTO maintenance VALUES(1,?,0)', JSON.stringify(plan));
+  if (plan.staging) check(!exists(plan.staging), 'Staging directory already exists.');
+  s.run(
+    'INSERT INTO maintenance VALUES(1,?,0)',
+    JSON.stringify(prepare ? { staging: plan.staging, moves: [], profiles: [] } : plan),
+  );
   try {
+    if (prepare) {
+      prepare();
+      s.run('UPDATE maintenance SET plan=? WHERE id=1', JSON.stringify(plan));
+    }
     s.tx(() => {
       for (const m of plan.moves) move(m);
       for (const p of plan.profiles) setProfile(p.name, p.after);

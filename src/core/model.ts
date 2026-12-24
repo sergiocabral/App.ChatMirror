@@ -92,6 +92,7 @@ export type Hooks = {
   status: (status: string) => void;
   gap: (message: string) => void;
   stopped: (loggedOut: boolean, reason?: string) => void;
+  linked?: (one: string, other: string) => void;
   contacts: (chats: Chat[]) => void;
   receive: (message: Message, history?: boolean) => Promise<void>;
   react: (chat: string, id: string, change: ReactionChange, alternateChat?: string) => void;

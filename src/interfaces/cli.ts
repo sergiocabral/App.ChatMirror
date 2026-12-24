@@ -59,6 +59,9 @@ export function help() {
   console.log(
     'Usage: chatmirror <area> <action> [--option value] [--json]\n       chatmirror rpc | mcp | --headless\n',
   );
+  console.log(
+    'chats consolidate --account ALIAS [--confirmation TOKEN]\n  Offline local owner only. Stop sync before preview and confirmation.',
+  );
   for (const [name, a] of Object.entries(actions)) {
     const flags = Object.entries(a.schema.shape).map(([flag, schema]) => {
       const value = '--' + flag.replace(/[A-Z]/g, (x) => '-' + x.toLowerCase());
