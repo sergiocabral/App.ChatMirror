@@ -84,5 +84,9 @@ export function initStorage() {
       path.isAbsolute(s.mirror),
     'Invalid settings.json.',
   );
-  return s as { reserveBytes: number; mirror: string };
+  // Invalid or missing preferences must never turn on a listener.
+  const port = s.web?.port;
+  const valid = Number.isInteger(port) && port >= 1024 && port <= 65535;
+  s.web = { enabled: valid && s.web.enabled === true, port: valid ? port : 8787 };
+  return s as { reserveBytes: number; mirror: string; web: { enabled: boolean; port: number } };
 }

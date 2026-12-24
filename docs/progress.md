@@ -30,3 +30,8 @@
 
 - Allow a confirmed alias change during history import. Wait for the selected provider and import to stop, preserve the login and archive, and report reconnection separately.
 - Tested both providers with synthetic imports, including cancellation, late callbacks, failed and delayed closes, destination conflicts, shutdown and network failure after commit.
+
+## 1.3.0
+
+- Added the [optional local web interface](./web.md) for conversations and account management. Terminal and headless startup honor the same owner preference. Existing installations stay off until enabled.
+- Tested persistence, port conflicts, gateway restrictions, request checks, media, pairing and receipt recovery with fake providers. Desktop and mobile Chromium tests exercise account changes, replies, search, attachments and an interrupted response.

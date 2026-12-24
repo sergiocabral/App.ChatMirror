@@ -288,7 +288,8 @@ export class WhatsApp implements Client {
                 if (current()) this.hooks.stopped(true, pairingFailure(error));
               }
             }
-          } else
+          } else if (pair.qr) pair.qr(ev.qr);
+          else
             qr.generate(ev.qr, { small: true }, (text) =>
               pair.show('Linked devices > Link a device\n' + text),
             );

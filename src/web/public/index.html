@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="chatmirror" content="WEB_TOKEN" />
+    <meta name="color-scheme" content="light dark" />
+    <title>ChatMirror</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='10' fill='%234f46e5'/%3E%3Cpath d='M7 9H24V21H14L7 26Z' fill='white'/%3E%3Cpath d='M15 23H26V14H29V29L22 26H15Z' fill='%23b9f4ea'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header id="topbar">
+      <div class="bar">
+        <button id="brand" aria-label="ChatMirror home">
+          <svg viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+            <rect width="40" height="40" rx="12" fill="#5046e5" />
+            <path d="M17 24h10q2 0 2-2v-7h1q3 0 3 3v14l-6-4h-7q-3 0-3-3z" fill="#9ff6df" />
+            <path d="M7 12q0-3 3-3h13q3 0 3 3v7q0 3-3 3H13l-6 4z" fill="white" />
+            <path d="M12 14h9m-9 4h5" stroke="#5046e5" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+          <span>ChatMirror</span>
+        </button>
+        <nav aria-label="Main">
+          <button id="home">Accounts</button>
+          <button id="chats">Chats</button>
+        </nav>
+        <div class="spacer"></div>
+        <span class="badge" id="connection" role="status">Connecting</span>
+        <button id="theme" class="square" title="Toggle theme" aria-label="Toggle theme"></button>
+        <button id="settings" class="square" title="Settings" aria-label="Settings"></button>
+      </div>
+    </header>
+    <aside id="notice" role="alert" hidden></aside>
+    <main><p class="empty">Connecting to ChatMirror…</p></main>
+    <dialog aria-labelledby="dialog-title"></dialog>
+    <div id="toast" role="status" hidden></div>
+    <noscript>Enable JavaScript to open ChatMirror.</noscript>
+  </body>
+</html>

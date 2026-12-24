@@ -2,7 +2,7 @@
 
 [Start here](../README.md) · [Operating guide](./operations.md)
 
-A single interactive or headless process owns the provider sessions. All other clients use its private Unix socket. There is no additional TCP listener. Run `./bin/chatmirror --help` for the current action list and flags. Commands print JSON to stdout and errors to stderr. In the examples, replace aliases, IDs, keys and file paths before running.
+A single interactive or headless process owns the provider sessions. CLI, gateway and MCP clients use its private Unix socket. The [optional web interface](./web.md) has full owner access on IPv4 loopback. It is off by default. Restricted clients cannot turn it on or use it through the gateway. Keep SSH forwarding disabled for restricted accounts. Run `./bin/chatmirror --help` for the current action list and flags. Commands print JSON to stdout and errors to stderr. In the examples, replace aliases, IDs, keys and file paths before running.
 
 ## Local client
 
@@ -49,7 +49,7 @@ Only send with explicit permission for the selected account, destination and con
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 1y --part media
 ```
 
-Add and reconnect request a local login. They never accept login credentials. Use **I** at the terminal. For cleanup, review the counts first. The exact account and any `--chat` filter must match the preview. For `--account '*'`, review and confirm each result separately. The following operations change local state and require explicit owner approval.
+Add and reconnect request a local login. They never accept login credentials. Use **I** at the terminal or **Manage → Connect account** in the owner web interface. For cleanup, review the counts first. The exact account and any `--chat` filter must match the preview. For `--account '*'`, review and confirm each result separately. The following operations change local state and require explicit owner approval.
 
 ```sh
 ./bin/chatmirror cleanup confirm --account personal-wa --confirmation PREVIEW_UUID

@@ -82,6 +82,7 @@ export type Pair = {
   apiHash?: string;
   ask: (prompt: string, secret?: boolean) => Promise<string>;
   show: (text: string) => void;
+  qr?: (challenge: string) => void;
 };
 export type FileInput = { path: string; name: string; mime: string };
 export type Outgoing = { chat: Chat; text: string; attachment?: FileInput; reply?: Message };

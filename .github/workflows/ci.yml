@@ -20,6 +20,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:web
       - name: Start without account integration
         run: printf 'n\n' | CHATMIRROR_HOME="$RUNNER_TEMP/chatmirror" npm start
       - run: npm audit --omit=dev
