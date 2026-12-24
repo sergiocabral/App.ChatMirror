@@ -1,8 +1,9 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, type Account, type Provider, validId } from './model.ts';
+import { check, PublicError, type Account, type Provider, validId } from './model.ts';
 import { home, initStorage } from './disk.ts';
+import { recover } from './maintenance.ts';
 
 export class Store {
   settings = initStorage();
@@ -30,7 +31,9 @@ export class Store {
  CREATE TABLE IF NOT EXISTS cuts(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT,part TEXT,until INTEGER,PRIMARY KEY(account,chat,part));
  CREATE TABLE IF NOT EXISTS requests(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,key TEXT, signature TEXT,status TEXT,result TEXT, PRIMARY KEY(account,key));
  CREATE TABLE IF NOT EXISTS garbage(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,path TEXT,PRIMARY KEY(account,path));
+ CREATE TABLE IF NOT EXISTS maintenance(id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,done INTEGER NOT NULL);
  PRAGMA user_version=1;`);
+    recover(this);
   }
   one<T>(sql: string, ...args: SQLInputValue[]) {
     return this.db.prepare(sql).get(...args) as T | undefined;
@@ -60,22 +63,25 @@ export class Store {
     check(a && a.id === id, 'Account not found.');
     return a;
   }
-  add(id: string, provider: Provider, root: string | undefined, days: number, quota: number) {
-    check(validId(id), 'Use a unique alias of letters, digits, underscores or hyphens.');
-    check(!this.one('SELECT id FROM accounts WHERE id=?', id), 'Alias already exists. Use reconnect.');
-    const dir = path.resolve(
-      root || path.join(this.settings.mirror, provider === 'whatsapp' ? 'WhatsApp' : 'Telegram', id),
-    );
-    for (const d of [
-      home(),
-      path.resolve(import.meta.dirname, '../..'),
-      ...this.accounts().map((a) => a.root),
-    ]) {
-      check(
-        dir !== d && !dir.startsWith(d + '/') && !d.startsWith(dir + '/'),
-        'Choose a separate mirror directory outside the clone, private storage and other accounts.',
+  validateAlias(id: string) {
+    check(validId(id), 'Use 1–48 letters, digits, underscores or hyphens. Start with a letter or digit.');
+    const other = this.one<Account>('SELECT provider,id FROM accounts WHERE id=?', id);
+    if (other)
+      throw new PublicError(
+        'Alias ' +
+          other.id +
+          ' already belongs to ' +
+          (other.provider === 'whatsapp' ? 'WhatsApp' : 'Telegram') +
+          '. Choose a different alias for a new account. Use Connect only for the existing one.',
       );
-    }
+  }
+  suggested(id: string, provider: Provider) {
+    return path.resolve(this.settings.mirror, provider === 'whatsapp' ? 'WhatsApp' : 'Telegram', id);
+  }
+  add(id: string, provider: Provider, root: string | undefined, days: number, quota: number) {
+    this.validateAlias(id);
+    const dir = path.resolve(root || this.suggested(id, provider));
+    this.validateRoot(dir);
     check(
       !fs.existsSync(dir) || fs.readdirSync(dir).length === 0,
       'Directory is not empty. Use reconnect for existing archives.',
@@ -90,6 +96,18 @@ export class Store {
       quota,
     );
     return this.account(id);
+  }
+  validateRoot(dir: string) {
+    for (const d of [
+      home(),
+      path.resolve(import.meta.dirname, '../..'),
+      ...this.accounts().map((a) => a.root),
+    ]) {
+      check(
+        dir !== d && !dir.startsWith(d + '/') && !d.startsWith(dir + '/'),
+        'Choose a separate mirror directory outside the clone, private storage and other accounts.',
+      );
+    }
   }
   mirrorSize(id: string) {
     return this.one<{ size: number }>(

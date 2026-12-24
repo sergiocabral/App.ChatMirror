@@ -223,3 +223,19 @@ test('account blocks group wrapped warnings and distinguish import from attachme
       }
   }
 });
+test('wizard retries alias before storage and recomputes the suggestion. Configure previews rename', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-menu-'));
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { Store } = await import('../src/core/store.ts');
+  const store = new Store();
+  store.add('demo', 'whatsapp', path.join(tmp, 'custom'), 30, 0);
+  store.close();
+  const run = (input: string) => execFileSync(cmd, [], { input, encoding: 'utf8' });
+  const output = run('a\n2\nDEMO\nbad/name\ndemo-tg\n');
+  assert.match(output, /demo-wa and demo-tg/);
+  assert.match(output, /WhatsApp/);
+  assert.equal(output.match(/Mirror directory/g)?.length, 1);
+  assert.match(output, /Telegram\/demo-tg/);
+  assert.match(run('c\ndemo\nr\ndemo-wa\ny\nq\n'), /Keep custom mirror[\s\S]*Renamed demo → demo-wa/);
+});

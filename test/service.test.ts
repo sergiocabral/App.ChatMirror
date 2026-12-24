@@ -269,3 +269,49 @@ test('extension to all available history persists independently of provider warn
     copy.close();
   }
 });
+test('authorized rename updates explicit grants and restrictions, preserves queued work and reconnects', async (t) => {
+  const { api, guest, op, store, sessions, account, setIdentity, tmp } = await fixture(t);
+  const args = { account, newAlias: 'demo-tg' };
+  const rename = (params: Record<string, unknown>) =>
+    op('accounts.rename', params) as Promise<{ confirmation: string; moveDefault: boolean }>;
+  await assert.rejects(guest('accounts.rename', args), /Permission/);
+  await assert.rejects(rename({ ...args, newAlias: 'SECOND' }), /WhatsApp/);
+  await assert.rejects(rename({ ...args, newAlias: '../outside' }), /letters/);
+  setProfile('restricted', { accounts: ['*'], chats: { first: ['a'] }, permissions: ['manage'] });
+  await assert.rejects(api.call('restricted', 'accounts.rename', args), /outside/);
+  setProfile('collision', { accounts: ['demo-tg'], chats: {}, permissions: ['read'] });
+  await assert.rejects(rename(args), /profile/);
+  setProfile('collision', { accounts: ['second'], chats: {}, permissions: ['read'] });
+  const preview = await rename(args);
+  assert.equal(preview.moveDefault, false);
+  assert.ok(!('root' in preview));
+  await assert.rejects(
+    rename({ ...args, newAlias: 'different', confirmation: preview.confirmation }),
+    /Preview/,
+  );
+  const { confirmation } = await rename(args);
+  setIdentity(account);
+  store.run("INSERT INTO cuts VALUES('first','a','text',1)");
+  store.run("INSERT INTO requests VALUES('first','demo','sig','unknown',null)");
+  store.run("INSERT INTO garbage VALUES('first','pending')");
+  store.run("UPDATE messages SET download='pending' WHERE account='first'");
+  const auth = path.join(tmp, 'state', 'sessions', 'first', 'session');
+  fs.writeFileSync(auth, 'credential fixture');
+  await rename({ ...args, confirmation });
+  await new Promise<void>((done) => setImmediate(done));
+  assert.equal(sessions.clients.get('demo-tg')?.ready, true);
+  assert.equal(fs.readFileSync(auth.replace('/first/', '/demo-tg/'), 'utf8'), 'credential fixture');
+  assert.equal(store.account('demo-tg').root, path.join(tmp, 'first'));
+  assert.equal(store.usage('demo-tg').pending, 1);
+  for (const table of ['chats', 'messages', 'pages', 'requests', 'garbage', 'cuts'])
+    assert.ok(store.one('SELECT * FROM ' + table + ' WHERE account=?', 'demo-tg'));
+  assert.deepEqual(store.all('PRAGMA foreign_key_check'), []);
+  assert.equal(
+    ((await guest('messages.search', { account: 'demo-tg', text: 'older' })) as unknown[]).length,
+    1,
+  );
+  await assert.rejects(guest('messages.list', { account: 'demo-tg', chat: 'b' }), /outside/);
+  store.add('first', 'whatsapp', path.join(tmp, 'reused'), 0, 0);
+  await assert.rejects(guest('chats.list', { account: 'first' }), /outside/);
+  await assert.rejects(op('chats.list', { account: 'first' }), /outside/);
+});
