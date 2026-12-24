@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Readable } from 'node:stream';
 export const providers = ['whatsapp', 'telegram'] as const;
 export type Provider = (typeof providers)[number];
@@ -37,9 +38,43 @@ export type Message = {
   deleted?: number;
   pointer?: string;
 };
+
+// Reject damaged metadata during reindex, before a later render tries to format it.
+const date = z.number().int().min(0).max(8.64e15);
+const actor = z.object({ id: z.string().min(1), name: z.string().optional(), at: date.optional() });
+const emoji = z.string().min(1).max(128);
+const groups = z.array(z.object({ emoji, count: z.number().int().positive(), actors: z.array(actor) }));
+export const reactionData = z.object({
+  reactions: groups,
+  reactionHistory: z
+    .array(
+      z.discriminatedUnion('type', [
+        z.object({
+          type: z.literal('actor'),
+          actor,
+          emoji: emoji.nullable(),
+          eventId: z.string().optional(),
+          observedAt: date,
+        }),
+        z.object({
+          type: z.literal('snapshot'),
+          reactions: groups,
+          partial: z.boolean().optional(),
+          observedAt: date,
+        }),
+      ]),
+    )
+    .min(1),
+});
+export type Reactor = z.infer<typeof actor>;
+export type Reaction = z.infer<typeof groups>[number];
+export type ReactionChange = z.infer<typeof reactionData>['reactionHistory'][number];
+
 export type RecordData = Omit<Message, 'pointer'> & {
   versions: { at: number; text: string }[];
   trimmed?: boolean;
+  reactions?: Reaction[];
+  reactionHistory?: ReactionChange[];
 };
 export type Pair = {
   phone?: string;
@@ -59,6 +94,7 @@ export type Hooks = {
   stopped: (loggedOut: boolean, reason?: string) => void;
   contacts: (chats: Chat[]) => void;
   receive: (message: Message, history?: boolean) => Promise<void>;
+  react: (chat: string, id: string, change: ReactionChange) => void;
   deleted: (chat: string | undefined, ids: string[]) => void;
   edit: (chat: string, id: string, text: string, now: number) => void;
 };

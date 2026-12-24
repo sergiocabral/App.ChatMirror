@@ -20,6 +20,8 @@ Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror
 
 The initial import requests **30 days** of available history by default. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
+Open an archived message to see its [reactions and observed history](./docs/operations.md#reactions). The terminal shows current reactions. JSON clients also receive the history. Existing archives work in place.
+
 ## Start and manage accounts
 
 Run one instance at a time. `npm start` reconnects saved accounts and opens the menu. For unattended use, quit the menu first, then run `npm start -- --headless`. Stop with Ctrl+C.

@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { check, clean, isoDay, type RecordData, type Chat } from '../core/model.ts';
+import { check, clean, isoDay, reactionData, type RecordData, type Chat } from '../core/model.ts';
+import { reactionSummary, reactionDetails } from './reactions.ts';
 import { label, hash } from '../core/disk.ts';
 
 export function mediaName(m: Pick<RecordData, 'chat' | 'id' | 'media'>) {
@@ -51,6 +52,21 @@ export function render(m: RecordData) {
       '',
     );
   }
+  if (m.reactionHistory?.length) {
+    const last = m.reactionHistory.at(-1)!;
+    const partial = last.type === 'snapshot' && last.partial ? ' (partial)' : '';
+    lines.push(
+      '**Reactions**' + partial + ' · ' + escapeTitle(reactionSummary(m.reactions ?? [], !!partial)),
+      '',
+      '<details>',
+      '<summary>Reaction history</summary>',
+      '',
+      ...reactionDetails(m.reactionHistory).map((line) => '- ' + escapeTitle(line)),
+      '',
+      '</details>',
+      '',
+    );
+  }
   return [...out, ...lines].join('\n') + '\n';
 }
 
@@ -91,6 +107,7 @@ export function parsePage(body: string, chat: Chat, day: string): RecordData[] {
       typeof m.id === 'string' &&
         isoDay(m.at) === day &&
         typeof m.text === 'string' &&
+        ((!('reactions' in m) && !('reactionHistory' in m)) || reactionData.safeParse(m).success) &&
         (!m.media?.file || m.media.file === mediaName(m)),
       'Invalid mirror record.',
     );

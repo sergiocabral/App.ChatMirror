@@ -10,9 +10,11 @@ import {
   type Chat,
   type Client,
   type Message,
+  type ReactionChange,
   type RecordData,
 } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
+import { applyReaction } from './reactions.ts';
 import { mediaName, parsePage, render } from './transcript.ts';
 
 export type Row = {
@@ -153,6 +155,15 @@ export class Mirror {
       part,
       at,
     );
+  }
+  // False means the source message may still be in transit.
+  react(a: Account, chat: string, id: string, change: ReactionChange) {
+    const row = this.row(a, chat, id);
+    if (!row) return false;
+    const m = record(row);
+    if (m.trimmed || m.deleted || this.cut(a, chat, 'text', row.at)) return true;
+    if (applyReaction(m, change)) this.save(a, m, row.pointer, row.download, row.bytes);
+    return true;
   }
   edit(a: Account, chat: string, id: string, text: string, at: number) {
     const row = this.row(a, chat, id);

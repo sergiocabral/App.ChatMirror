@@ -16,6 +16,7 @@ import {
 } from '@whiskeysockets/baileys';
 import {
   check,
+  clean,
   wait,
   type Chat,
   type Client,
@@ -66,10 +67,10 @@ const bodyText = (m: proto.IMessage) =>
   m.videoMessage?.caption ??
   m.documentMessage?.caption ??
   '';
-export function whatsappMessage(raw: WAMessage): Message | undefined {
+function content(raw: WAMessage) {
   const k = raw.key,
     original = raw.message;
-  if (!k?.id || !k.remoteJid || k.remoteJid === 'status@broadcast' || !original) return;
+  if (!k?.id || !k.remoteJid || k.remoteJid === 'status@broadcast' || raw.isGroupStatus || !original) return;
   // Only unwrap normal containers. The general-purpose normalizer also unwraps restricted messages.
   let b = original;
   for (let i = 0; i < 5; i++) {
@@ -93,6 +94,13 @@ export function whatsappMessage(raw: WAMessage): Message | undefined {
     if (!wrapped.message || i === 4) return;
     b = wrapped.message;
   }
+  return b;
+}
+
+export function whatsappMessage(raw: WAMessage): Message | undefined {
+  const b = content(raw),
+    k = raw.key;
+  if (!b || !k.id || !k.remoteJid || b.reactionMessage || b.encReactionMessage) return;
   const file = b.imageMessage || b.audioMessage || b.videoMessage || b.documentMessage || b.stickerMessage;
   const ctx = (file || b.extendedTextMessage)?.contextInfo;
   if (ctx?.expiration || (file && 'viewOnce' in file && file.viewOnce)) return;
@@ -131,10 +139,40 @@ export function whatsappMessage(raw: WAMessage): Message | undefined {
     ).toString('base64');
   }
   if (!m.text && !m.media) {
-    if (b.reactionMessage || b.senderKeyDistributionMessage) return;
+    if (b.senderKeyDistributionMessage) return;
     m.text = '[' + (Object.keys(b).find((k) => k.endsWith('Message')) || 'message') + ']';
   }
   return m;
+}
+
+// Baileys uses the outer key for the original and reaction.key for the
+// reactor. History may also contain a standalone envelope in the reverse shape.
+export function whatsappReaction(
+  react: Hooks['react'],
+  target: WAMessageKey,
+  reaction: proto.IReaction,
+  name?: string | null,
+  sentAt?: number,
+) {
+  const chat = target.remoteJid,
+    k = reaction.key;
+  if (!target.id || !chat || !k || chat.endsWith('@broadcast') || chat.endsWith('@newsletter')) return;
+  const actor = k.fromMe ? 'me' : jidNormalizedUser(chat.endsWith('@g.us') ? k.participant || '' : chat);
+  if (!actor) return;
+  const at = Number(reaction.senderTimestampMs) || sentAt;
+  const emoji = reaction.text ? clean(reaction.text).trim() : null;
+  if (emoji === '' || (emoji && emoji.length > 128)) return;
+  react(chat, target.id, {
+    type: 'actor',
+    emoji,
+    eventId: k.id || undefined,
+    observedAt: Date.now(),
+    actor: {
+      id: actor,
+      name: !k.fromMe && name ? clean(name).slice(0, 256) : undefined,
+      at: at && Number.isSafeInteger(at) && at > 0 && at <= 8.64e15 ? at : undefined,
+    },
+  });
 }
 
 export class WhatsApp implements Client {
@@ -151,6 +189,26 @@ export class WhatsApp implements Client {
     this.dir = dir;
     this.hooks = hooks;
     this.all = all;
+  }
+  async accept(raw: WAMessage, history: boolean) {
+    const standalone = content(raw)?.reactionMessage;
+    if (standalone) {
+      if (standalone.key?.id)
+        whatsappReaction(
+          this.hooks.react,
+          { id: standalone.key.id, remoteJid: raw.key.remoteJid },
+          { ...standalone, key: raw.key },
+          raw.pushName,
+          Number(raw.messageTimestamp) * 1000,
+        );
+      return;
+    }
+    const m = whatsappMessage(raw);
+    if (!m) return;
+    if (history && m.at > 0)
+      this.earliest.set(m.chat.id, Math.min(m.at, this.earliest.get(m.chat.id) ?? Infinity));
+    await this.hooks.receive(m, history);
+    for (const reaction of raw.reactions ?? []) whatsappReaction(this.hooks.react, raw.key, reaction);
   }
   async start(pair?: Pair) {
     this.db = await useSqliteAuthState({ dbPath: path.join(this.dir, 'auth.sqlite'), driver: 'node:sqlite' });
@@ -221,12 +279,7 @@ export class WhatsApp implements Client {
         .then(async () => {
           for (const raw of messages) {
             if (!current()) break;
-            const m = whatsappMessage(raw);
-            if (m) {
-              if (history && m.at > 0)
-                this.earliest.set(m.chat.id, Math.min(m.at, this.earliest.get(m.chat.id) ?? Infinity));
-              await this.hooks.receive(m, history);
-            }
+            await this.accept(raw, history);
           }
         })
         .catch(() => {
@@ -254,12 +307,26 @@ export class WhatsApp implements Client {
     sock.ev.on('messages.upsert', (e) => {
       if (current()) consume(e.messages, e.type === 'append');
     });
+    const consumeReactions = (updates: { key: WAMessageKey; reaction: proto.IReaction }[]) => {
+      if (!current()) return;
+      this.tail = this.tail
+        .then(() => {
+          if (current())
+            for (const { key, reaction } of updates) whatsappReaction(this.hooks.react, key, reaction);
+        })
+        .catch(() => {
+          if (current()) this.hooks.gap('WhatsApp reaction update interrupted.');
+        });
+    };
+    sock.ev.on('messages.reaction', consumeReactions);
     sock.ev.on('messages.update', (updates) => {
       if (!current()) return;
       for (const { key: k, update } of updates) {
         if (!k.id || !k.remoteJid) continue;
         if (update.messageStubType === proto.WebMessageInfo.StubType.REVOKE)
           this.hooks.deleted(k.remoteJid, [k.id]);
+        if (update.reactions?.length)
+          consumeReactions(update.reactions.map((reaction) => ({ key: k, reaction })));
         const edit = update.message?.editedMessage?.message;
         if (edit)
           this.hooks.edit(

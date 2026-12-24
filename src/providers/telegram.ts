@@ -1,9 +1,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileLocation, InputMedia, TelegramClient, type Peer, type Message as TgMessage } from '@mtcute/node';
+import {
+  FileLocation,
+  InputMedia,
+  getMarkedPeerId,
+  MessageReactions,
+  TelegramClient,
+  type tl,
+  type PeersIndex,
+  type Peer,
+  type Message as TgMessage,
+} from '@mtcute/node';
 import { atomic } from '../core/disk.ts';
 import {
   check,
+  clean,
+  type Reaction,
+  type ReactionChange,
   PublicError,
   type Chat,
   type Client,
@@ -58,20 +71,98 @@ export function telegramMessage(m: TgMessage): Message | undefined {
   };
 }
 
+function emojiKey(value: tl.TypeReaction) {
+  switch (value._) {
+    case 'reactionEmoji':
+      return clean(value.emoticon).trim().slice(0, 128);
+    case 'reactionPaid':
+      return 'paid:⭐';
+    case 'reactionCustomEmoji':
+      return 'custom:' + value.documentId.toString();
+    case 'reactionEmpty':
+      return '';
+  }
+}
+
+// The server may provide only counts or a subset of visible reactors. Never
+// generate individual removal events by diffing two short lists of peers.
+export function telegramReactions(data: MessageReactions, me?: number): ReactionChange | undefined {
+  if (data.raw.reactionsAsTags) return;
+  const counts = new Map<string, Reaction>();
+  for (const entry of data.reactions) {
+    const emoji = emojiKey(entry.raw.reaction);
+    if (!emoji || !Number.isSafeInteger(entry.count) || entry.count < 1) continue;
+    const group: Reaction = { emoji, count: entry.count, actors: [] };
+    if (entry.order != null && !entry.isPaid) group.actors.push({ id: 'me' });
+    counts.set(emoji, group);
+  }
+  const identify = (emoji: string, peer: tl.TypePeer, mine?: boolean, date?: number) => {
+    const group = counts.get(emoji);
+    if (!group) return;
+    const number = getMarkedPeerId(peer);
+    const id = mine || me === number ? 'me' : String(number);
+    if (!data.usersVisible && id !== 'me') return;
+    const existing = group.actors.find((a) => a.id === id);
+    const at = date && date > 0 && Number.isSafeInteger(date) && date <= 8.64e12 ? date * 1000 : undefined;
+    if (existing) {
+      if (at) existing.at = at;
+      return;
+    }
+    if (group.actors.length >= group.count) return;
+    let name: string | undefined;
+    if (id !== 'me' && data._peers.has(peer)) {
+      const p = data._peers.get(peer);
+      if (p._ === 'user') name = [p.firstName, p.lastName].filter(Boolean).join(' ');
+      else if ('title' in p) name = p.title;
+    }
+    group.actors.push({ id, at, name: name ? clean(name).slice(0, 256) : undefined });
+  };
+  for (const r of data.raw.recentReactions ?? []) identify(emojiKey(r.reaction), r.peerId, r.my, r.date);
+  for (const r of data.raw.topReactors ?? [])
+    if (!r.anonymous && r.peerId) identify('paid:⭐', r.peerId, r.my);
+  const reactions = [...counts.values()].sort((a, b) => a.emoji.localeCompare(b.emoji));
+  for (const g of reactions) g.actors.sort((a, b) => a.id.localeCompare(b.id));
+  return { type: 'snapshot', observedAt: Date.now(), partial: data.raw.min || undefined, reactions };
+}
+
 export class Telegram implements Client {
   dir: string;
   hooks: Hooks;
   tg!: TelegramClient;
   closed = false;
+  me?: number;
+  // A history page requested before a live update may arrive afterwards.
+  liveDuringHistory?: Set<string>;
   abort = new AbortController();
   constructor(dir: string, hooks: Hooks) {
     this.dir = dir;
     this.hooks = hooks;
   }
+  snapshot(data: MessageReactions, history = false) {
+    const key = data.chatId + '/' + data.messageId;
+    if (this.closed || (history && this.liveDuringHistory?.has(key))) return;
+    const change = telegramReactions(data, this.me);
+    if (!change) return;
+    if (!history) this.liveDuringHistory?.add(key);
+    this.hooks.react(String(data.chatId), String(data.messageId), change);
+  }
+  updateReactions(update: tl.TypeUpdate, peers: PeersIndex) {
+    if (this.closed || update._ !== 'updateMessageReactions') return;
+    try {
+      this.snapshot(
+        new MessageReactions(update.msgId, getMarkedPeerId(update.peer), update.reactions, peers),
+      );
+    } catch {
+      this.hooks.gap('A Telegram reaction update could not be imported.');
+    }
+  }
   async accept(m: TgMessage, history = false) {
     try {
       const data = telegramMessage(m);
-      if (data && !this.closed) await this.hooks.receive(data, history);
+      if (data && !this.closed) {
+        await this.hooks.receive(data, history);
+        if (m.reactions) this.snapshot(m.reactions, history);
+      }
     } catch (e) {
       if (e instanceof PublicError) throw e;
       this.hooks.gap('A Telegram message could not be imported.');
@@ -104,7 +195,9 @@ export class Telegram implements Client {
       abortSignal: this.abort.signal,
     });
     if (this.closed) return;
+    this.me = me.id;
     this.hooks.ready(String(me.id));
+    tg.onRawUpdate.add(({ update, peers }) => this.updateReactions(update, peers));
     const ingest = (m: TgMessage) => {
       void this.accept(m).catch(() => this.hooks.gap('Telegram update paused.'));
     };
@@ -119,6 +212,14 @@ export class Telegram implements Client {
     });
   }
   async history(since: number) {
+    this.liveDuringHistory = new Set();
+    try {
+      await this.importHistory(since);
+    } finally {
+      this.liveDuringHistory = undefined;
+    }
+  }
+  private async importHistory(since: number) {
     for await (const d of this.tg.iterDialogs({ archived: 'keep' })) {
       if (this.closed) return;
       try {

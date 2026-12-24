@@ -8,3 +8,9 @@
 - Validated pause and resume, scoped receipts, cleanup during a download, transcript boundaries and protected WhatsApp content. A live, isolated WhatsApp handshake rendered a QR code without linking a device.
 - Terminal messages and conversations now have paged, readable views. Confirmed no-account startup and safeguards for private storage with an isolated test home.
 - Confirmed that a live WhatsApp phone pairing request can return a code. Added offline tests of client selection and safe failure handling. A code alone does not prove a completed link.
+
+## 1.1.0
+
+- Added reaction summaries and observed history to daily pages and message records. Offline tests cover WhatsApp event replay, Telegram visibility and totals, reindexing, cleanup, access scopes and terminal, RPC and MCP reads.
+- Verified an in-place upgrade with a synthetic database and Markdown page written by 1.0.0. The existing page stayed byte-identical until a new event changed it.
+- Scoped an `htmlparser2` override to `@mtcute/html-parser` so the Telegram dependency tree can use `domutils` 4.1.2. Revisit the override when the upstream parser accepts the updated dependency.

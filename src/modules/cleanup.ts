@@ -51,6 +51,8 @@ export class Cleanup {
     if (part === 'text') {
       m.text = '';
       m.versions = [];
+      delete m.reactions;
+      delete m.reactionHistory;
       m.trimmed = true;
     }
     return m;

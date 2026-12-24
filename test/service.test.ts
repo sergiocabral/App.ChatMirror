@@ -222,3 +222,32 @@ test('scoped senders can check receipts only while the chat remains allowed', as
   permissions('b');
   await assert.rejects(guest('messages.status', { account, key: 'scoped' }));
 });
+
+test('read profiles get reactions only with the original permitted message', async (t) => {
+  const { hooks, guest, account, store } = await fixture(t);
+  const add = (room: string, emoji: string) =>
+    hooks.first.react(room, '1', {
+      type: 'snapshot',
+      reactions: [{ emoji, count: 3, actors: [] }],
+      observedAt: Date.now(),
+    });
+  add('b', '🤫');
+  add('a', '👍');
+  await hooks.first.receive({
+    chat: { id: 'b', name: 'Other' },
+    id: '1',
+    at: Date.now(),
+    text: 'Older',
+    mine: false,
+    from: 'Example',
+  });
+  assert.equal(store.usage(account).messages, 2);
+  const allowed = (await guest('messages.list', { account, chat: 'a' })) as {
+    reactions: { emoji: string }[];
+  }[];
+  assert.equal(allowed[0].reactions[0].emoji, '👍');
+  assert.deepEqual(await guest('messages.search', { account, text: 'Older' }), allowed);
+  assert.deepEqual(await guest('messages.search', { account, text: '👍' }), []);
+  await assert.rejects(guest('messages.list', { account, chat: 'b' }));
+  await assert.rejects(guest('messages.list', { account: 'second', chat: 'a' }));
+});

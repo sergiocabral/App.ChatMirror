@@ -15,6 +15,7 @@ import {
 } from '../core/model.ts';
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
 import { atomic, free, home } from '../core/disk.ts';
+import { reactionSummary } from '../modules/reactions.ts';
 import { uploadFile } from './cli.ts';
 import type { Api } from './api.ts';
 const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : path.resolve(p));
@@ -172,6 +173,11 @@ export async function menu(api: Api) {
               ' · ' +
               (row.media.removed ? 'removed' : clean(row.media.file || row.media.error || 'pending')),
           );
+        if (row.reactions) {
+          const last = row.reactionHistory?.at(-1);
+          const partial = last?.type === 'snapshot' && last.partial ? ' (partial)' : '';
+          console.log('  Reactions' + partial + ' · ' + clean(reactionSummary(row.reactions, !!partial)));
+        }
       }
       if (rows.length < limit || !(await yes('More results?'))) break;
     }
