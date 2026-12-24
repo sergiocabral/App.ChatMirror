@@ -97,3 +97,26 @@ test('phone pairing uses a web client and failures never print provider input', 
   assert.match(pairingFailure({ output: { statusCode: 400 } }), /declined/);
   assert.doesNotMatch(pairingFailure({ message: 'private details', data: 'secret' }), /private|secret/);
 });
+
+test('Telegram code-only and two-step flows leave no credential in prompts or logs', async () => {
+  const { telegramPrompts } = await import('../src/providers/telegram.ts');
+  for (const two of [false, true]) {
+    const output: string[] = [];
+    const auth = telegramPrompts({
+      async ask(text, hidden) {
+        assert.equal(hidden, true);
+        output.push(text);
+        return 'hidden-input';
+      },
+      show(text) {
+        output.push(text);
+      },
+    });
+    await auth.code();
+    if (two) await auth.password();
+    assert.match(output[0], /One-time login code sent by Telegram/);
+    if (two) assert.match(output[1], /password set in Telegram.*no authenticator/);
+    assert.equal(output.length, two ? 2 : 1);
+    assert.ok(!output.join(' ').includes('hidden-input'));
+  }
+});

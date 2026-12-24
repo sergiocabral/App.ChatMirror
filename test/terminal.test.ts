@@ -143,6 +143,10 @@ test('terminal lists conversations and shows messages with sanitized names and I
   assert.match(p.stdout, /Example.*456/);
   assert.match(p.stdout, /456.*42\nAlice\n  Hello/);
   assert.ok(!p.stdout.includes('\x1b'));
+  assert.match(p.stdout, /Refresh.*extends history/);
+  assert.match(p.stdout, /Quit stops this process/);
+  assert.match(p.stdout, /service manager may restart/);
+  assert.match(p.stdout, /--headless/);
   assert.match(p.stdout, /Reactions · 👍 Me/);
   app = spawn(cmd, ['--headless'], { stdio: ['ignore', 'pipe', 'inherit'] });
   await once(app.stdout!, 'data');
@@ -181,4 +185,41 @@ test('reject a private storage root that would change home permissions', (t) => 
   assert.equal(p.status, 2);
   assert.match(p.stderr, /dedicated private directory/);
   assert.equal(fs.statSync(tempHome).mode & 0o777, 0o750);
+});
+
+test('account blocks group wrapped warnings and distinguish import from attachment queues', async () => {
+  const { accountBlock } = await import('../src/interfaces/terminal.ts');
+  const row = {
+    id: 'demo',
+    provider: 'telegram' as const,
+    status: 'connecting',
+    since: 'all',
+    last: null,
+    issue: '',
+    syncing: false,
+    days: 0,
+    quota: 0,
+    size: 0,
+    messages: 11,
+    pending: 0,
+    failed: 0,
+  };
+  for (const columns of [40, 80]) {
+    const alias = 'a'.repeat(48);
+    const warning = 'Older messages may be missing. ' + 'Check the phone. '.repeat(5);
+    const blocks = [
+      accountBlock(row, columns),
+      accountBlock({ ...row, id: alias, status: 'connected', syncing: true, issue: warning }, columns),
+      accountBlock({ ...row, status: 'connected', issue: warning }, columns),
+    ];
+    assert.match(blocks[0], /connecting/);
+    assert.ok(!blocks[0].includes('Warning'));
+    assert.ok(blocks[1].startsWith(alias + '\n'));
+    assert.match(blocks[1], /importing/);
+    assert.match(blocks[2], /idle[\s\S]+0 pending, 0 failed[\s\S]+Warning/);
+    for (const block of blocks)
+      for (const line of block.split('\n').slice(1)) {
+        assert.ok(line.startsWith('  ') && line.length <= columns);
+      }
+  }
 });
