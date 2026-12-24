@@ -7,6 +7,7 @@ import {
   check,
   clean,
   GiB,
+  dayMs,
   safeError,
   type Account,
   type Pair,
@@ -16,6 +17,7 @@ import {
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
 import { atomic, free, home } from '../core/disk.ts';
 import { reactionSummary } from '../modules/reactions.ts';
+import { accountBlock, historyWindow, wrap } from './terminal.ts';
 import { uploadFile } from './cli.ts';
 import type { Api } from './api.ts';
 const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : path.resolve(p));
@@ -240,14 +242,36 @@ export async function menu(api: Api) {
   async function sync() {
     const a = await account();
     const op = (await ask('[P] Pause  [R] Resume or retry  [H] Extend history: ')).toLowerCase();
-    if (op === 'h')
-      show(
-        await call('sync.history', {
-          account: a.id,
-          days: await num('Days to request (0 = all available)', 90),
-        }),
+    if (op === 'h') {
+      const state = s.status(a);
+      console.log('Current history · ' + historyWindow(a.since));
+      if (state.syncing || (s.clients.has(a.id) && !s.clients.get(a.id)?.ready)) {
+        console.log(
+          wrap(
+            'Wait for connection and import to finish. Press Enter on the main menu to check, then retry S → H.',
+          ),
+        );
+        return;
+      }
+      console.log(
+        wrap(
+          '0 requests all history the provider can supply. Extending the window keeps saved data and never schedules deletion.',
+        ),
       );
-    else if (op === 'p' || op === 'r')
+      const days = await num('Days to request', 90);
+      if (days && (!a.since || Date.now() - days * dayMs >= a.since)) {
+        console.log('Already covered by the current window.');
+        return;
+      }
+      await call('sync.history', { account: a.id, days });
+      const fresh = store.account(a.id);
+      console.log('History requested · ' + historyWindow(fresh.since));
+      console.log(
+        wrap('Press Enter at the main menu to check import progress. Providers may omit older messages.'),
+      );
+      if (fresh.gap || state.issue)
+        console.log(wrap((fresh.gap ? 'Warning · ' : 'Previous warning · ') + (fresh.gap || state.issue)));
+    } else if (op === 'p' || op === 'r')
       show(await call(op === 'p' ? 'sync.pause' : 'sync.resume', { account: a.id }));
   }
   async function remove() {
@@ -275,18 +299,23 @@ export async function menu(api: Api) {
     }
     for (;;) {
       console.log('\nAccounts');
-      for (const a of store.accounts()) {
-        const r = s.status(a);
-        console.log(
-          `  ${r.id.padEnd(16)} ${r.provider.padEnd(10)} ${r.status}  ${r.messages} messages · ${r.pending} pending · ${r.failed} unavailable${r.syncing ? ' · importing' : ''}`,
-        );
-        if (r.issue) console.log('  ' + clean(r.issue));
-      }
+      for (const a of store.accounts()) console.log('\n' + accountBlock(s.status(a)));
       console.log(
-        '\n[A] Add  [C] Configure  [I] Connect  [R] Remove  [M] Messages\n[S] Sync [D] Disk usage [L] Cleanup  [P] Access profiles  [Q] Quit',
+        '\n[A] Add  [C] Configure  [I] Connect\n[R] Remove  [M] Messages  [S] Sync\n[D] Disk usage  [L] Cleanup\n[P] Access profiles  [Q] Quit',
+      );
+      console.log('[Enter] Refresh · S → H extends history');
+      console.log(
+        wrap(
+          'Quit stops this process and keeps logins and data. Sync needs a running process. A service manager may restart it.',
+        ),
       );
       const option = (await ask('> ')).toLowerCase();
-      if (option === 'q') break;
+      if (option === 'q') {
+        console.log(
+          wrap('For unattended sync use npm start -- --headless when no other instance is running.'),
+        );
+        break;
+      }
       await run(async () => {
         switch (option) {
           case 'a':

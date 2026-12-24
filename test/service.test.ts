@@ -251,3 +251,21 @@ test('read profiles get reactions only with the original permitted message', asy
   await assert.rejects(guest('messages.list', { account, chat: 'b' }));
   await assert.rejects(guest('messages.list', { account: 'second', chat: 'a' }));
 });
+
+test('extension to all available history persists independently of provider warnings', async (t) => {
+  const { op, account, hooks, store, windows } = await fixture(t);
+  await op('sync.history', { account, days: 0 });
+  await new Promise<void>((done) => setImmediate(done));
+  hooks[account].gap('Older history unavailable.');
+  assert.equal(windows.get(account), 0);
+  const copy = new Store();
+  try {
+    const latest = copy.account(account);
+    assert.equal(latest.days, 0);
+    assert.equal(latest.since, 0);
+    assert.equal(latest.gap, 'Older history unavailable.');
+    assert.equal(store.usage(account).messages, 2);
+  } finally {
+    copy.close();
+  }
+});

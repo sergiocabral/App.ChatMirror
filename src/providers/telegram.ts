@@ -125,6 +125,17 @@ export function telegramReactions(data: MessageReactions, me?: number): Reaction
   return { type: 'snapshot', observedAt: Date.now(), partial: data.raw.min || undefined, reactions };
 }
 
+export function telegramPrompts(pair?: Pair) {
+  const question = (text: string) => {
+    check(pair, 'Reconnect in the local menu.');
+    return pair.ask(text, true);
+  };
+  return {
+    phone: () => pair?.phone || question('Phone number: '),
+    code: () => question('One-time login code sent by Telegram: '),
+    password: () => question('Two-step verification password set in Telegram (no authenticator code): '),
+  };
+}
 export class Telegram implements Client {
   dir: string;
   hooks: Hooks;
@@ -184,14 +195,8 @@ export class Telegram implements Client {
     tg.onError.add(() => {
       if (!this.closed) this.hooks.gap('Telegram connection or update error.');
     });
-    const question = (text: string) => {
-      check(pair, 'Reconnect in the local menu.');
-      return pair.ask(text, true);
-    };
     const me = await tg.start({
-      phone: () => pair?.phone || question('Phone number: '),
-      code: () => question('Telegram login code: '),
-      password: () => question('Telegram two-step password: '),
+      ...telegramPrompts(pair),
       abortSignal: this.abort.signal,
     });
     if (this.closed) return;

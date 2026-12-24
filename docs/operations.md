@@ -21,6 +21,16 @@ The mirror includes a manifest tying it to the original provider identity. Conve
 
 The local database, media and sessions are sensitive. Use an encrypted disk and appropriate backups. Stop the process cleanly before copying private state and mirror folders together. Keep only one live instance of each session. No service or login key is installed automatically.
 
+## Reading the terminal
+
+Each account has its own status block. **Enter** refreshes the snapshot without reconnecting. Connection, active history import, saved messages and attachment downloads are separate. A history warning can remain after the import ends.
+
+Use **S → account → H** to check the current UTC boundary and extend it. Enter **0** for all available history. Wait for connection and any running import before retrying. The new boundary persists across restarts.
+
+Telegram may request a one-time login code and then the password previously set for two-step verification. Enter both only at the corresponding hidden prompts.
+
+**Q** closes this process, retaining logins and local files. For standalone unattended sync, start `npm start -- --headless` after quitting. A service wrapper may restore a background process on exit. **R** explicitly removes a login.
+
 ## History, disk and recovery
 
 - The initial date is computed once per account. For example, 30 days means the preceding 30 × 24 hours when registered. An explicit history extension moves the boundary further back. It never shortens the archive. Zero requests everything available.
