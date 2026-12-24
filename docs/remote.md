@@ -124,3 +124,14 @@ Remote requests cannot use the owner's `--file` or `--out` shortcuts. The RPC an
 1. Call `attachments.upload` with `account`, a plain `name`, total byte `size`, `offset: 0` and `data` containing base64 for at most 192 KiB of original bytes.
 2. Send the next chunks with `account`, the returned `upload` and `offset`, and `data`. On `complete`, check `sha256` and pass the upload ID to `messages.send` or `messages.reply`. The staging limit is 2 GiB. Provider limits may be smaller. Unused uploads expire after 15 minutes of inactivity or on restart.
 3. To read, call `attachments.download` with `account`, `chat`, `message` and `offset: 0`. Decode each returned `data` separately. Repeat using the returned byte offset until `complete`.
+
+## Browsing and maintenance in 1.2
+
+`chats.list` keeps its original JSON array. With `read`, use `chats.browse` for a page with `total` and `rows`. Each row contains `id`, `label`, `kind` and `last` (UTC epoch milliseconds, or null for contacts without messages). `view` accepts `recent`, `contacts` or `all`. The default is recent conversations unless `query` is present, in which case it searches all permitted entries. Use `messages.search` for message text. Select by returned ID, never by recomputing a page after a refresh.
+
+```sh
+./bin/chatmirror chats browse --account demo-wa --query Garden --limit 12
+./bin/chatmirror chats browse --account demo-tg --view contacts --offset 12
+```
+
+`accounts.rename` takes `account` and `newAlias`, then the same arguments and `confirmation` after review. It requires `manage` and full conversation scope on the selected account. Saved explicit grants move to the new alias. `chats.map` is local-owner only. Offline consolidation is unavailable through SSH gateway, RPC or MCP. Refresh IDs with `chats.list` after an owner migration.

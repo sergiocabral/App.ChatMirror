@@ -18,3 +18,10 @@
 ## 1.1.1
 
 - Match direct WhatsApp reactions across verified phone and LID addresses. Keep the sender consistent for later changes and removals. Tests cover both directions, out-of-order delivery, stale mappings and identical message IDs in separate chats.
+
+## 1.2.0
+
+- Grouped status and import details by account. Clarified refresh, history extension, sign-in prompts and shutdown.
+- Added immediate alias validation and confirmed rename across the terminal, CLI, RPC and MCP. Recovery covers private sessions, directories, profiles and the index.
+- Added an offline preview and migration for verified WhatsApp conversations. Tested synthetic archives written by 1.0.0 and 1.1.1, including observed reactions in 1.1.1.
+- Added paginated, read-only conversation selection and scoped name and phone search. The original JSON list remains available.
