@@ -190,12 +190,44 @@ export class WhatsApp implements Client {
     this.hooks = hooks;
     this.all = all;
   }
+  // Direct messages sent to a phone address can receive reactions via LID
+  // and vice versa. Verify both directions in this account's local Baileys
+  // mapping. Never search for a message ID across unrelated conversations.
+  private async alternate(chat: string) {
+    const keys = this.db?.state.keys;
+    const match = /^(\d+)@(lid|s\.whatsapp\.net)$/.exec(chat);
+    if (!keys || !match) return;
+    const reverse = match[2] === 'lid';
+    const key = match[1] + (reverse ? '_reverse' : '');
+    const other = (await keys.get('lid-mapping', [key]))[key];
+    if (typeof other !== 'string' || !/^\d+$/.test(other)) return;
+    const opposite = other + (reverse ? '' : '_reverse');
+    if ((await keys.get('lid-mapping', [opposite]))[opposite] !== match[1]) return;
+    return other + (reverse ? '@s.whatsapp.net' : '@lid');
+  }
+  async receiveReaction(
+    target: WAMessageKey,
+    reaction: proto.IReaction,
+    name?: string | null,
+    sentAt?: number,
+  ) {
+    const { remoteJid, id } = target;
+    if (!remoteJid || !id || this.closed) return;
+    const alternate = this.db && !this.hooks.get(remoteJid, id) ? await this.alternate(remoteJid) : undefined;
+    if (!this.closed)
+      whatsappReaction(
+        (chat, id, change) => this.hooks.react(chat, id, change, alternate),
+        target,
+        reaction,
+        name,
+        sentAt,
+      );
+  }
   async accept(raw: WAMessage, history: boolean) {
     const standalone = content(raw)?.reactionMessage;
     if (standalone) {
       if (standalone.key?.id)
-        whatsappReaction(
-          this.hooks.react,
+        await this.receiveReaction(
           { id: standalone.key.id, remoteJid: raw.key.remoteJid },
           { ...standalone, key: raw.key },
           raw.pushName,
@@ -208,7 +240,7 @@ export class WhatsApp implements Client {
     if (history && m.at > 0)
       this.earliest.set(m.chat.id, Math.min(m.at, this.earliest.get(m.chat.id) ?? Infinity));
     await this.hooks.receive(m, history);
-    for (const reaction of raw.reactions ?? []) whatsappReaction(this.hooks.react, raw.key, reaction);
+    for (const reaction of raw.reactions ?? []) await this.receiveReaction(raw.key, reaction);
   }
   async start(pair?: Pair) {
     this.db = await useSqliteAuthState({ dbPath: path.join(this.dir, 'auth.sqlite'), driver: 'node:sqlite' });
@@ -310,9 +342,11 @@ export class WhatsApp implements Client {
     const consumeReactions = (updates: { key: WAMessageKey; reaction: proto.IReaction }[]) => {
       if (!current()) return;
       this.tail = this.tail
-        .then(() => {
-          if (current())
-            for (const { key, reaction } of updates) whatsappReaction(this.hooks.react, key, reaction);
+        .then(async () => {
+          for (const { key, reaction } of updates) {
+            if (!current()) break;
+            await this.receiveReaction(key, reaction);
+          }
         })
         .catch(() => {
           if (current()) this.hooks.gap('WhatsApp reaction update interrupted.');

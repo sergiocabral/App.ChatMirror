@@ -14,3 +14,7 @@
 - Added reaction summaries and observed history to daily pages and message records. Offline tests cover WhatsApp event replay, Telegram visibility and totals, reindexing, cleanup, access scopes and terminal, RPC and MCP reads.
 - Verified an in-place upgrade with a synthetic database and Markdown page written by 1.0.0. The existing page stayed byte-identical until a new event changed it.
 - Scoped an `htmlparser2` override to `@mtcute/html-parser` so the Telegram dependency tree can use `domutils` 4.1.2. Revisit the override when the upstream parser accepts the updated dependency.
+
+## 1.1.1
+
+- Match direct WhatsApp reactions across verified phone and LID addresses. Keep the sender consistent for later changes and removals. Tests cover both directions, out-of-order delivery, stale mappings and identical message IDs in separate chats.
