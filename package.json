@@ -1,6 +1,6 @@
 {
   "name": "app-chatmirror",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Personal WhatsApp and Telegram accounts in one terminal, with a local Markdown mirror",
   "private": true,
   "license": "MIT",
@@ -36,5 +36,10 @@
     "@whiskeysockets/baileys@7.2.4": true,
     "better-sqlite3@12.11.1": true,
     "protobufjs@7.6.6": true
+  },
+  "overrides": {
+    "@mtcute/html-parser": {
+      "htmlparser2": "11.0.0"
+    }
   }
 }

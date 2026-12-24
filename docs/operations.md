@@ -31,15 +31,38 @@ The local database, media and sessions are sensitive. Use an encrypted disk and 
 - When space runs low the account pauses. Use **D** to inspect, free space or adjust **C**, then **S → R**. **S → P** pauses without logging out. Failed attachments can be retried if the provider still offers them. Keep the archive mounted before startup and avoid unplugging it while writing.
 - A network interruption can trigger a retry. If a login is required, use **I** in the interactive menu. When running headless, stop it first and reopen `npm start` with the same private directory. Check your linked devices in the provider if authorization failed.
 
+## Reactions
+
+Use **M** to read current reactions, or open the Markdown page for the **original message's UTC date**. Expand **Reaction history** there to inspect changes. A reaction arriving tomorrow updates today's message in place. It preserves the original text, order, edit history, media and message count. An emoji sent as a normal message remains a message.
+
+In this example, Rae changed a reaction and removed it the next day.
+
+**Reactions** · None active
+
+<details>
+<summary>Reaction history</summary>
+
+- 2026-01-04T09:05:00.000Z · Rae reacted 👍
+- 2026-01-04T09:07:00.000Z · Rae changed 👍 to ❤️
+- 2026-01-05T13:20:00.000Z · Rae removed ❤️
+
+</details>
+
+- **WhatsApp** records individual changes in direct chats and groups. It uses the sender's timestamp when available. An event received late can fill an earlier gap. Broadcasts and channel reaction totals are outside this feature.
+- **Telegram** records successive snapshots. A total can include people absent from the visible list. A person disappearing from that list does not prove they removed a reaction. Some chats show only totals. Partial snapshots are labeled. Custom emoji use `custom:<document ID>` and paid stars use `paid:⭐`. Saved-message tags are excluded.
+- **Observed** marks the local observation time. Provider timestamps appear separately when available. Names can be missing or change. IDs and names in reactions are as private as the messages themselves.
+- Only reactions supplied by the provider can be shown. An old import may contain just the current state. Events received before their message wait in memory for this connection, up to 2,048 pending updates per account. Missing or excluded messages never create standalone reaction entries.
+- To upgrade from 1.0.0, stop the app, back up private storage and mirror folders together, update the checkout, run `npm ci` and start with the same paths. No database migration, archive rebuild or fresh pairing is required by this change. Reactions discarded by an earlier version can appear only if delivered again.
+
 ## Local cleanup
 
 Choose **L**, an account or `*`, optionally one conversation, then the cutoff and which content to remove. Review the exact UTC boundary, affected messages, attachments and estimated bytes. Type the alias for each account to confirm. Leave it blank to skip.
 
-| Option  | Effect on records strictly before the cutoff                                 |
-| ------- | ---------------------------------------------------------------------------- |
-| `text`  | Remove text, captions and older text versions. Keep media if present.        |
-| `media` | Remove local attachments and pending downloads. Retain text where available. |
-| `all`   | Remove both parts of each selected message.                                  |
+| Option  | Effect on records strictly before the cutoff                                               |
+| ------- | ------------------------------------------------------------------------------------------ |
+| `text`  | Remove text, captions, older text versions and all reaction data. Keep media if present.   |
+| `media` | Remove local attachments and pending downloads. Retain text and reactions where available. |
+| `all`   | Remove each selected message including its reactions and attachments.                      |
 
 Use `30d`, `90d`, `1y`, another positive number of days, or `YYYY-MM-DD` for midnight UTC. The preview lasts five minutes and expires if the selection changes. Cleanup is local and irreversible. Its boundary prevents later sync from restoring the removed parts, including previously unseen messages older than the boundary. It does not schedule future cleanup or delete anything at the provider. File recovery from disk, SQLite free pages and older backups is outside this feature.
 
@@ -55,5 +78,6 @@ Use **R**, choose the retention mode, then repeat the alias. The app attempts pr
 1. Link one spare account per provider with a one-day window and 256 MiB per account. Verify the names and statuses using **D**. Confirm both accounts reconnect after a clean exit and restart.
 2. Use a conversation you control. Send a unique text and a harmless small file from the phone. Verify the daily page and compare the saved file. Photos sent as photos can be recompressed by the provider.
 3. With the recipient's consent, use **M** to reply, then send a small document. Confirm receipt from the phone and one local entry per message. Keep the operation key if delivery is uncertain.
-4. Pause one account, check that the other still updates, then resume. Check for missing media or history warnings.
-5. Preview cleanup without confirming it on any real account. Test irreversible operations only on disposable data. Revoke any test profiles and linked devices you no longer need.
+4. From the other test account, react to the original message. Verify a single summary and history entry. Change the emoji, then remove it, checking the page between steps. Compare with `messages list`. On Telegram, expect only the snapshots delivered.
+5. Pause one account, check that the other still updates, then resume. Check for missing media or history warnings.
+6. Preview cleanup without confirming it on any real account. Test irreversible operations only on disposable data. Revoke any test profiles and linked devices you no longer need.

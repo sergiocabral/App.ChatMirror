@@ -103,7 +103,14 @@ test('owner tools serialize and a second service is refused', async (t) => {
 test('terminal lists conversations and shows messages with sanitized names and IDs', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-menu-'));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
-  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  let app: ReturnType<typeof spawn> | undefined;
+  t.after(async () => {
+    if (app && app.exitCode === null) {
+      app.kill();
+      await once(app, 'exit');
+    }
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
   const { Store } = await import('../src/core/store.ts');
   const { Mirror } = await import('../src/modules/mirror.ts');
   const store = new Store();
@@ -120,6 +127,11 @@ test('terminal lists conversations and shows messages with sanitized names and I
     text: 'Hello\x1b[31m',
     at: Date.now(),
   });
+  m.react(account, '456', '42', {
+    type: 'snapshot',
+    observedAt: Date.now(),
+    reactions: [{ emoji: '👍', count: 1, actors: [{ id: 'me' }] }],
+  });
   m.flush(account);
   store.close();
   const p = spawnSync(cmd, [], {
@@ -131,6 +143,31 @@ test('terminal lists conversations and shows messages with sanitized names and I
   assert.match(p.stdout, /Example.*456/);
   assert.match(p.stdout, /456.*42\nAlice\n  Hello/);
   assert.ok(!p.stdout.includes('\x1b'));
+  assert.match(p.stdout, /Reactions · 👍 Me/);
+  app = spawn(cmd, ['--headless'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  await once(app.stdout!, 'data');
+  const args = { account: 'demo', chat: '456' };
+  const cli = JSON.parse(
+    execFileSync(cmd, ['messages', 'list', '--account', 'demo', '--chat', '456'], { encoding: 'utf8' }),
+  );
+  assert.equal(cli[0].reactionHistory.length, 1);
+  const rpc = JSON.parse(
+    execFileSync(cmd, ['rpc'], { input: JSON.stringify({ op: 'messages.list', args }), encoding: 'utf8' }),
+  );
+  assert.deepEqual(rpc, cli);
+  const client = new Client({ name: 'example', version: '1.0' });
+  const transport = new StdioClientTransport({
+    command: cmd,
+    args: ['mcp'],
+    env: { PATH: process.env.PATH!, CHATMIRROR_HOME: process.env.CHATMIRROR_HOME! },
+  });
+  await client.connect(transport);
+  try {
+    const result = await client.callTool({ name: 'messages_list', arguments: args });
+    assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(cli) }]);
+  } finally {
+    await client.close();
+  }
 });
 test('reject a private storage root that would change home permissions', (t) => {
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-home-'));

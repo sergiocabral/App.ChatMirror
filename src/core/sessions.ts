@@ -8,9 +8,10 @@ import {
   type Client,
   type Factory,
   type Hooks,
+  type ReactionChange,
   type Pair,
 } from './model.ts';
-import { free, home, privateDir, sessionDir } from './disk.ts';
+import { privateDir, sessionDir } from './disk.ts';
 import { Mirror, record, type Row } from '../modules/mirror.ts';
 import type { Store } from './store.ts';
 
@@ -190,6 +191,16 @@ export class Sessions {
       () => reject(new TemporaryDisconnect('Pairing or connection timed out.')),
       pair ? 300000 : 90000,
     );
+    // A provider can deliver a reaction before the original in another
+    // history batch. Never create standalone rows or persist unknown targets.
+    const pending = new Map<string, ReactionChange[]>();
+    let queued = 0,
+      writes = 0;
+    const roomForUpdate = () => {
+      if (++writes % 32 !== 1 || this.m.canWrite(this.s.account(a.id), 0)) return true;
+      this.m.low(a);
+      return false;
+    };
     const hooks: Hooks = {
       ready: (identity) => {
         if (!live()) return;
@@ -247,17 +258,35 @@ export class Sessions {
       receive: async (m, history) => {
         if (!active()) throw new PublicError('Sync paused.');
         const fresh = this.s.account(a.id);
-        if (++r.count % 32 === 1) {
-          if (free(home()) < this.s.settings.reserveBytes || !this.m.canWrite(fresh, 0)) {
-            this.m.low(a);
-            throw new PublicError('Insufficient space.');
+        if (!roomForUpdate()) throw new PublicError('Insufficient space.');
+        this.m.ingest(fresh, m, history);
+        if (queued) {
+          const key = JSON.stringify([m.chat.id, m.id]);
+          const updates = pending.get(key);
+          if (updates) {
+            pending.delete(key);
+            queued -= updates.length;
+            for (const update of updates) this.m.react(fresh, m.chat.id, m.id, update);
           }
         }
-        this.m.ingest(fresh, m, history);
-        if (r.count % 64 === 0) {
+        if (++r.count % 64 === 0) {
           this.m.flush(fresh, 4);
           await new Promise<void>((ok) => setImmediate(ok));
         }
+      },
+      react: (chat, id, change) => {
+        if (!active() || !chat || !id || !roomForUpdate()) return;
+        if (this.m.react(a, chat, id, change)) return;
+        if (queued >= 2048) {
+          const first = pending.keys().next().value!;
+          queued -= pending.get(first)!.length;
+          pending.delete(first);
+        }
+        const key = JSON.stringify([chat, id]);
+        const updates = pending.get(key) ?? [];
+        updates.push(change);
+        pending.set(key, updates);
+        queued++;
       },
       get: (chat, id) => {
         if (!active()) return;
