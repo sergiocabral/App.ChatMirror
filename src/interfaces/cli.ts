@@ -57,6 +57,9 @@ async function downloadFile(call: Invoke, args: Record<string, unknown>, out: st
 }
 export function help() {
   console.log(
+    'web status | web start [--port PORT] | web stop\n  Local owner only. Requires a running process. Loopback access grants administration without a login.',
+  );
+  console.log(
     'Usage: chatmirror <area> <action> [--option value] [--json]\n       chatmirror rpc | mcp | --headless\n',
   );
   console.log(
@@ -108,6 +111,19 @@ export async function cli(argv: string[]) {
   }
   if (argv.includes('--help') || argv[0] === 'help') {
     help();
+    return;
+  }
+  if (argv[0] === 'web') {
+    check(profile === 'owner', 'Only the local owner can control the web interface.');
+    const args = argv.filter((v) => v !== '--json');
+    const [, action, flag, n] = args;
+    check(
+      ['start', 'stop', 'status'].includes(action) &&
+        (args.length === 2 ||
+          (args.length === 4 && action === 'start' && flag === '--port' && /^\d+$/.test(n))),
+      'Use web start [--port PORT], web stop or web status.',
+    );
+    console.log(JSON.stringify(await call('web.' + action, n ? { port: Number(n) } : {})));
     return;
   }
   const op = argv.slice(0, 2).join('.');

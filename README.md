@@ -1,6 +1,6 @@
 # App.ChatMirror
 
-Mirror multiple personal WhatsApp and Telegram accounts to local Markdown files and attachments. Browse, search, send and reply from a terminal or an authorized SSH client.
+Mirror multiple personal WhatsApp and Telegram accounts to local Markdown files and attachments. Browse, search, send and reply from the terminal, an authorized SSH client or the [optional web interface](./docs/web.md).
 
 ## Quick start
 
@@ -16,7 +16,7 @@ npm start
 Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror folder. Repeat for more accounts. Answering `n` with no accounts saves the initial configuration and exits.
 
 - **WhatsApp** — Scan the QR code or enter your phone number to get a pairing code. [Baileys](https://github.com/WhiskeySockets/Baileys) is unofficial. WhatsApp may restrict your account.
-- **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
+- **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal or in the local web interface. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
 
 The initial import requests **30 days** of available history by default. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
@@ -26,12 +26,15 @@ Open an archived message to see its [reactions and observed history](./docs/oper
 
 Run one instance at a time. `npm start` reconnects saved accounts and opens the menu. For unattended use, quit the menu first, then run `npm start -- --headless`. Stop with Ctrl+C.
 
-| Menu key      | Action                                                |
-| ------------- | ----------------------------------------------------- |
-| A / I / C / R | Add, connect, configure or remove an account          |
-| M / S         | Read and send messages or manage synchronization      |
-| D / L         | Check disk space or preview and confirm local cleanup |
-| P / Q         | Manage remote access profiles or quit                 |
+| Menu key      | Action                                                         |
+| ------------- | -------------------------------------------------------------- |
+| A / I / C / R | Add, connect, configure or remove an account                   |
+| M / S         | Read and send messages or manage synchronization               |
+| D / L         | Check disk space or preview and confirm local cleanup          |
+| W             | Show web status, enable or disable web access, change the port |
+| P / Q         | Manage remote access profiles or quit                          |
+
+Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.0.1:8787](http://127.0.0.1:8787). ChatMirror remembers this setting in both terminal and headless mode. **Anyone who can reach the port has full owner access, without a login.** Use only a trusted machine and a [private SSH tunnel](./docs/web.md#connecting-over-ssh).
 
 Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
@@ -61,8 +64,9 @@ Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output 
 | `messages`    | `list`, `search`, `send`, `reply`, `status`                    |
 | `attachments` | `upload`, `download`                                           |
 | `sync`        | `pause`, `resume`, `history`                                   |
+| `web`         | `status`, `start [--port PORT]`, `stop` (local owner only)     |
 | `cleanup`     | `preview`, `confirm`                                           |
 
-Account sign-in requires the interactive menu. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
+Complete sign-in in the interactive menu or local web interface. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
 
 [Storage and cleanup](./docs/operations.md) · [Implementation notes](./docs/progress.md) · [MIT License](./LICENSE)

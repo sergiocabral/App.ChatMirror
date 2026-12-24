@@ -6,14 +6,14 @@
 
 `CHATMIRROR_HOME` selects the private directory. Set it consistently in the app and every local client, including SSH forced commands. It defaults to `~/.chatmirror`. Use a dedicated, local, owner-only directory. Startup sets directory permissions to 0700. Never set this variable to your home directory or an existing shared folder.
 
-| Location           | Contents                                                                          |
-| ------------------ | --------------------------------------------------------------------------------- |
-| `settings.json`    | Absolute default mirror parent and global `reserveBytes`                          |
-| `database.sqlite`  | Accounts, local message index, queued media, cleanup boundaries and send receipts |
-| `sessions/<alias>` | Provider credentials, keys and Telegram app configuration                         |
-| `profiles/*.json`  | Permissions for restricted clients                                                |
-| `control.sock`     | Live owner-only Unix socket                                                       |
-| `uploads/`         | Short-lived files staged for sending                                              |
+| Location           | Contents                                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| `settings.json`    | Absolute default mirror parent, global `reserveBytes` and optional [web preferences](./web.md) |
+| `database.sqlite`  | Accounts, local message index, queued media, cleanup boundaries and send receipts              |
+| `sessions/<alias>` | Provider credentials, keys and Telegram app configuration                                      |
+| `profiles/*.json`  | Permissions for restricted clients                                                             |
+| `control.sock`     | Live owner-only Unix socket                                                                    |
+| `uploads/`         | Short-lived files staged for sending                                                           |
 
 Each account uses a separate mirror directory. The default is `~/ChatMirror/<WhatsApp or Telegram>/<alias>`. A new destination must be empty, outside the clone, other accounts and private storage. Use real paths without symlinks. Keep the mirror writable only by the app owner. If a reader needs direct filesystem access, expose only the intended exported files read-only. Direct readers bypass application permissions.
 
@@ -39,7 +39,7 @@ Telegram may request a one-time login code and then the password previously set 
 - Unsupported message types can appear as labels. Attachments are queued individually and written through temporary files. `pending` and `failed` count attachments. `last` records the last finished history pass. Always check `issue` too. Neither a completed pass nor an empty queue proves full coverage.
 - The default free-space reserve is 1 GiB. Quota is per account, in MiB in the menu and bytes in the CLI. Zero quota disables that limit. Usage counts generated pages and downloaded media. Leave room for the private index, sessions, metadata, temporary files and filesystem overhead. These safeguards are best effort.
 - When space runs low the account pauses. Use **D** to inspect, free space or adjust **C**, then **S → R**. **S → P** pauses without logging out. Failed attachments can be retried if the provider still offers them. Keep the archive mounted before startup and avoid unplugging it while writing.
-- A network interruption can trigger a retry. If a login is required, use **I** in the interactive menu. When running headless, stop it first and reopen `npm start` with the same private directory. Check your linked devices in the provider if authorization failed.
+- A network interruption can trigger a retry. If a login is required, use **I** in the interactive menu or **Manage → Connect account** on the local web interface. To switch from headless to the interactive menu, stop the process first and reopen `npm start` with the same private directory. Check your linked devices in the provider if authorization failed.
 
 ## Reactions
 

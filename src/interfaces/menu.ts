@@ -265,6 +265,27 @@ export async function menu(api: Api) {
         show(await call('cleanup.confirm', { account: plan.account, confirmation: plan.confirmation, chat }));
     }
   }
+  async function web() {
+    const web = api.web!;
+    for (;;) {
+      const { enabled, port, running, error } = web.status();
+      console.log(
+        '\nWeb interface · ' + (enabled ? 'Enabled' : 'Disabled') + ' · ' + (running ? 'Running' : 'Stopped'),
+      );
+      console.log('Address: http://127.0.0.1:' + port);
+      if (error) console.log('Error: ' + error);
+      console.log(
+        wrap(
+          'No login. Anyone with access to this local port can read, send and administer all accounts. Use a trusted machine and SSH tunnel only.',
+        ),
+      );
+      const key = (await ask('[E] Enable  [D] Disable  [P] Change port  [Enter] Back: ')).toLowerCase();
+      if (!key) return;
+      if (key === 'e' && (await yes('Enable full local web access?'))) await call('web.start', {});
+      if (key === 'd') await call('web.stop', {});
+      if (key === 'p') await call('web.port', { port: await num('Port (1024-65535)', port) });
+    }
+  }
   async function configure() {
     const a = await account();
     const choice = (await ask('[R] Rename alias  [S] Storage  [Enter] Cancel: ')).toLowerCase();
@@ -371,15 +392,25 @@ export async function menu(api: Api) {
     console.log('\nChatMirror · personal messaging\n');
     if (!store.accounts().length) {
       console.log('No accounts configured.');
-      while (await yes(store.accounts().length ? 'Connect another account?' : 'Connect an account?'))
+      while (!store.accounts().length) {
+        const setup = await ask('Connect an account? [y/N] or [W] Web interface: ');
+        if (/^w$/i.test(setup)) {
+          await run(web);
+          break;
+        }
+        if (!/^(y|yes)$/i.test(setup)) return;
         await run(add);
-      if (!store.accounts().length) return;
+        if (store.accounts().length) {
+          while (await yes('Connect another account?')) await run(add);
+          break;
+        }
+      }
     }
     for (;;) {
       console.log('\nAccounts');
       for (const a of store.accounts()) console.log('\n' + accountBlock(s.status(a)));
       console.log(
-        '\n[A] Add  [C] Configure  [I] Connect\n[R] Remove  [M] Messages  [S] Sync\n[D] Disk usage  [L] Cleanup\n[P] Access profiles  [Q] Quit',
+        '\n[A] Add  [C] Configure  [I] Connect\n[R] Remove  [M] Messages  [S] Sync\n[D] Disk usage  [L] Cleanup\n[P] Access profiles  [W] Web interface  [Q] Quit',
       );
       console.log('[Enter] Refresh · S → H extends history');
       console.log(
@@ -404,6 +435,8 @@ export async function menu(api: Api) {
             return remove();
           case 'm':
             return compose();
+          case 'w':
+            return web();
           case 'p':
             return manageProfiles();
           case 's':

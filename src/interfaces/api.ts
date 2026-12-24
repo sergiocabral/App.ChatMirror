@@ -7,6 +7,7 @@ import { Sessions } from '../core/sessions.ts';
 import { Cleanup, cutoff } from '../modules/cleanup.ts';
 import { browseChats } from '../modules/browse.ts';
 import { canonical } from '../modules/addresses.ts';
+import type { WebServer } from '../web/server.ts';
 import { Messenger } from '../modules/messenger.ts';
 
 const str = z.string().min(1).max(256);
@@ -152,12 +153,17 @@ export class Api {
     this.messenger = new Messenger(sessions);
   }
   previews = new Previews();
+  web?: WebServer;
   calls = 0;
   async call(owner: string, op: string, input: unknown) {
     check(
       !this.sessions.maintenance && !this.sessions.s.one('SELECT id FROM maintenance'),
       'Maintenance in progress or recovery required.',
     );
+    if (op.startsWith('web.')) {
+      check(owner === 'owner' && this.web, 'Only the local owner can control the web interface.');
+      return this.web.control(op, input);
+    }
     this.calls++;
     try {
       return await this.execute(owner, op, input);
