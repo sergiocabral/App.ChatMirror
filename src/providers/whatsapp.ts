@@ -213,7 +213,8 @@ export class WhatsApp implements Client {
   ) {
     const { remoteJid, id } = target;
     if (!remoteJid || !id || this.closed) return;
-    const alternate = this.db && !this.hooks.get(remoteJid, id) ? await this.alternate(remoteJid) : undefined;
+    const alternate = this.db ? await this.alternate(remoteJid) : undefined;
+    if (!this.closed && alternate) this.hooks.linked?.(remoteJid, alternate);
     if (!this.closed)
       whatsappReaction(
         (chat, id, change) => this.hooks.react(chat, id, change, alternate),
@@ -237,6 +238,10 @@ export class WhatsApp implements Client {
     }
     const m = whatsappMessage(raw);
     if (!m) return;
+    if (this.hooks.linked && this.db) {
+      const other = await this.alternate(m.chat.id);
+      if (other) this.hooks.linked(m.chat.id, other);
+    }
     if (history && m.at > 0)
       this.earliest.set(m.chat.id, Math.min(m.at, this.earliest.get(m.chat.id) ?? Infinity));
     await this.hooks.receive(m, history);
@@ -414,6 +419,8 @@ export class WhatsApp implements Client {
     check(/^\+[1-9]\d{6,14}$/.test(target), 'Use an international phone number.');
     const match = (await this.socket!.onWhatsApp(target.slice(1)))?.find((r) => r.exists);
     check(match, 'No registered WhatsApp user found.');
+    const other = await this.alternate(match.jid);
+    if (other) this.hooks.linked?.(match.jid, other);
     return contact(match.jid);
   }
   async send(o: Outgoing) {

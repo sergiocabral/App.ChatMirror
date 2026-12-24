@@ -12,6 +12,7 @@ import {
   type Pair,
 } from './model.ts';
 import { privateDir, sessionDir } from './disk.ts';
+import { observe, canonical } from '../modules/addresses.ts';
 import { Mirror, record, type Row } from '../modules/mirror.ts';
 import type { Store } from './store.ts';
 
@@ -301,6 +302,9 @@ export class Sessions {
         }
         void this.stop(a, false).then(() => this.disconnected(a, loggedOut));
       },
+      linked: (one, other) => {
+        if (active()) observe(this.s, a, one, other);
+      },
       contacts: (chats) => {
         if (active())
           this.s.tx(() => {
@@ -315,7 +319,11 @@ export class Sessions {
         const updates = pending.get(m.id);
         if (updates) {
           const remaining = updates.filter((event) => {
-            if (event.chat !== m.chat.id && event.alternate !== m.chat.id) return true;
+            if (
+              canonical(this.s, a, event.chat) !== canonical(this.s, a, m.chat.id) &&
+              event.alternate !== m.chat.id
+            )
+              return true;
             deliver(m.chat.id, m.id, event);
             return false;
           });
@@ -353,7 +361,7 @@ export class Sessions {
           ? this.s.all<Row>(
               'SELECT data FROM messages WHERE account=? AND chat=? ORDER BY at LIMIT 1',
               a.id,
-              chat,
+              canonical(this.s, a, chat),
             )
           : this.s.all<Row>('SELECT data,min(at) FROM messages WHERE account=? GROUP BY chat', a.id);
         return rows.map(record);

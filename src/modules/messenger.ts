@@ -1,6 +1,7 @@
 import { hash } from '../core/disk.ts';
 import { check, PublicError, type Account, type Message } from '../core/model.ts';
 import { asChat, record, type Row } from './mirror.ts';
+import { canonical } from './addresses.ts';
 import { Transfers } from './transfer.ts';
 import type { Sessions } from '../core/sessions.ts';
 
@@ -90,7 +91,7 @@ export class Messenger {
         a.id,
         request,
         signature,
-        JSON.stringify({ chat: to.id }),
+        JSON.stringify({ chat: canonical(s, a, to.id) }),
       ).changes === 1,
       'Request already in progress.',
     );
@@ -106,7 +107,7 @@ export class Messenger {
     } finally {
       if (upload) this.files.remove(upload);
     }
-    const result = { chat: sent.chat.id, id: sent.id, at: sent.at };
+    const result = { chat: canonical(s, a, sent.chat.id), id: sent.id, at: sent.at };
     s.run(
       "UPDATE requests SET status='accepted',result=? WHERE account=? AND key=?",
       JSON.stringify(result),

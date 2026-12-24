@@ -107,3 +107,18 @@ chatmirror accounts rename --account demo --new-alias demo-wa --confirmation TOK
 The standard provider directory moves to the new alias. A custom mirror stays in place. The private session moves with the alias. Existing explicit profile scopes follow it, while wildcard grants still include future accounts. The operation refuses pre-existing destinations or grants for the new alias. Wait for any active transfers and imports first. A running account briefly disconnects and reconnects using its saved login. Paused and offline accounts keep their state.
 
 After an interruption, start the same installation with the same private storage and mirror mounted. Recovery runs before synchronization. Keep the index, profiles, sessions and mirror together in backups.
+
+## Consolidate WhatsApp direct chats
+
+The phone address and the linked ID (LID) can describe one conversation. ChatMirror accepts a pair only when the same local WhatsApp session confirms it in both directions. It never derives a phone number from a LID. Groups, channels, Telegram and unverified identities stay separate.
+
+New accounts use the LID for a verified pair from the first message. If verification arrives after messages have already been archived, review them with the same offline command used for upgrades. Upgrading alone keeps existing folders and IDs. For every account to convert, as the local owner:
+
+1. Stop the service or quit the interactive process. Stop any other writers to this mirror. Back up the private directory and corresponding mirror together, including the login. Use the same environment, system user and mounted filesystems throughout.
+2. Run `chatmirror chats consolidate --account demo-wa`. This takes the exclusive application lock without contacting WhatsApp. Review counts for pairs, single conversations, contacts without messages, duplicates, saved attachments and conflicts. `required` estimates extra mirror and index space in bytes in addition to the configured free-space reserve. No folders move during preview.
+3. Use `chatmirror chats consolidate --account demo-wa --confirmation TOKEN` within five minutes. The preview must still match. Only eligible pairs are processed. No token is needed when everything is already current. A repeat preview shows the remaining work.
+4. Restart synchronization. Use `chatmirror chats list --account demo-wa` to refresh IDs. The local owner can inspect the private conversion table with `chatmirror chats map --account demo-wa --limit 100 --offset 0`. Treat the results as private. Existing clients must replace retired chat IDs. Keep send request keys when checking receipts.
+
+Verified folders use `Name - phone-stableSuffix`, or `phone-stableSuffix` without a useful name. A later contact rename leaves the path stable. The operation verifies Markdown against the index, checks attachment copies by digest, rebuilds daily pages in UTC order and swaps prepared directories with a recovery journal. No history download or new pairing is required. Restart with the same version to recover after interruption. Do not remove staging directories by hand.
+
+A conflict leaves that pair untouched. Review the reported suffix and reason. Examples include divergent copies of a message, untracked files, different profile grants or conversation-specific cleanup boundaries. Never broaden access or erase a cleanup boundary just to force a match. Account-wide cleanup boundaries remain in effect. A backup restore must include both private state and the matching mirror.

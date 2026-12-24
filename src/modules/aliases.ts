@@ -50,11 +50,21 @@ export function rename(s: Store, plan: ReturnType<typeof renamePlan>) {
   const { account, newAlias, root } = plan;
   commitMaintenance(s, plan, () => {
     s.db.exec('PRAGMA defer_foreign_keys=ON');
+    s.run('DELETE FROM consolidation_preview WHERE account=?', account);
     check(
       s.run('UPDATE accounts SET id=?,root=? WHERE id=?', newAlias, root, account).changes === 1,
       'Account changed.',
     );
-    for (const table of ['chats', 'messages', 'pages', 'cuts', 'requests', 'garbage'])
+    for (const table of [
+      'chats',
+      'messages',
+      'pages',
+      'cuts',
+      'requests',
+      'garbage',
+      'unified',
+      'chat_addresses',
+    ])
       s.run('UPDATE ' + table + ' SET account=? WHERE account=?', newAlias, account);
   });
   return newAlias;

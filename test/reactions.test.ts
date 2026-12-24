@@ -185,8 +185,10 @@ const updateAt = (remoteJid: string, n: number, text: string) => {
     },
   };
 };
-async function mapped(t: TestContext) {
+async function mapped(t: TestContext, legacy = false) {
   const fixture = await setup(t);
+  // A pre-upgrade account must retain its exact routing until the owner migrates it.
+  if (legacy) fixture.store.run('DELETE FROM unified');
   const wa = new WhatsApp('', fixture.hooks);
   const db = (wa.db = await useSqliteAuthState({ dbPath: ':memory:', driver: 'node:sqlite' }));
   t.after(() => db.close());
@@ -196,7 +198,7 @@ async function mapped(t: TestContext) {
 }
 
 test('WhatsApp reactions and removals use the original direct chat across phone and LID addresses', async (t) => {
-  const { wa, read, store, a, m, page } = await mapped(t);
+  const { wa, read, store, a, m, page } = await mapped(t, true);
   await wa.accept(sourceAt(phone), false);
   const first = updateAt(lid, 1, '👍');
   await wa.accept(first, false);
@@ -236,7 +238,7 @@ test('queued phone reactions wait for their linked LID and never attach to an un
 });
 
 test('ignore conflicting WhatsApp alias data and prefer exact matches', async (t) => {
-  const { wa, read, db } = await mapped(t);
+  const { wa, read, db } = await mapped(t, true);
   await wa.accept(sourceAt(phone), false);
   await db.state.keys.set({ 'lid-mapping': { '456': '789' } });
   const event = updateAt(lid, 1, '👍');
@@ -428,4 +430,20 @@ test('Telegram HTML parser still handles entities and formatting with the scoped
   const parsed = html('<b>Example</b> &amp; text');
   assert.equal(parsed.text, 'Example & text');
   assert.equal(parsed.entities?.[0]._, 'messageEntityBold');
+});
+
+test('a fresh WhatsApp account discovers both directions before routing messages and reactions', async (t) => {
+  const { wa, read, m, a, page, store, db } = await mapped(t);
+  await wa.accept(sourceAt(phone), false);
+  await wa.accept(sourceAt(lid), true);
+  await wa.accept(updateAt(phone, 1, '👍'), false);
+  await wa.accept(updateAt(lid, 2, '❤️'), false);
+  assert.equal(read(lid).reactionHistory?.length, 2);
+  assert.equal(read(lid).reactions?.[0].actors[0].id, lid);
+  assert.equal(store.usage(a.id).messages, 1);
+  m.flush(a);
+  assert.ok(fs.existsSync(page(lid)));
+  assert.equal(store.one('SELECT 1 FROM chats WHERE chat=?', phone), undefined);
+  await db.state.keys.set({ 'lid-mapping': { '456': '789', '789_reverse': '456' } });
+  await assert.rejects(wa.accept(sourceAt(phone), false), /Conflicting/);
 });

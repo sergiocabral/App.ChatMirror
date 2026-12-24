@@ -1,0 +1,231 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { setProfile, access } from '../src/core/access.ts';
+import { Store } from '../src/core/store.ts';
+import { Sessions } from '../src/core/sessions.ts';
+import { Api } from '../src/interfaces/api.ts';
+import { listen } from '../src/interfaces/ipc.ts';
+import { filePath, sessionDir } from '../src/core/disk.ts';
+import { consolidate } from '../src/modules/consolidate.ts';
+import { observe } from '../src/modules/addresses.ts';
+import { Mirror, record } from '../src/modules/mirror.ts';
+import { parsePage } from '../src/modules/transcript.ts';
+import { isoDay, type Message } from '../src/core/model.ts';
+
+const phone = '5511999990000@s.whatsapp.net',
+  lid = '98765@lid',
+  account = 'demo',
+  at = Date.UTC(2026, 1, 1);
+const cmd = path.resolve('bin/chatmirror');
+function msg(chat: string, id: string, delta = 0): Message {
+  return {
+    id,
+    chat: { id: chat, name: chat === phone ? 'Example' : chat, kind: 'user' },
+    mine: false,
+    from: 'Example',
+    at: at + delta,
+    text: 'Item ' + id,
+  };
+}
+function fixture(t: test.TestContext) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-archive-'));
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
+  const s = new Store();
+  t.after(() => {
+    s.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  s.add(account, 'whatsapp', path.join(tmp, 'archive'), 0, 0);
+  s.run('DELETE FROM unified');
+  s.run("UPDATE accounts SET identity='saved',active=1");
+  const a = s.account(account),
+    m = new Mirror(s);
+  m.verify(a);
+  fs.mkdirSync(sessionDir(a.id));
+  const db = new DatabaseSync(path.join(sessionDir(a.id), 'auth.sqlite'));
+  db.exec('CREATE TABLE signal_keys(type TEXT,id TEXT,value TEXT)');
+  for (const [k, v] of [
+    ['5511999990000', '98765'],
+    ['98765_reverse', '5511999990000'],
+    ['5511999990001', '222'],
+    ['222_reverse', '5511999990001'],
+    ['333_reverse', '444'],
+    ['444', '555'],
+  ])
+    db.prepare("INSERT INTO signal_keys VALUES('lid-mapping',?,?)").run(k, JSON.stringify(v));
+  db.close();
+  return { m, s, a, tmp };
+}
+
+test('migration rebuilds verified singles and pairs, media, history, receipts and restrictions', async (t) => {
+  const { m, s, a } = fixture(t);
+  m.ingest(a, msg(phone, 'later', 3000));
+  m.edit(a, phone, 'later', 'edited', at + 4000);
+  m.react(a, phone, 'later', { type: 'actor', actor: { id: phone }, observedAt: at + 5000, emoji: '👍' });
+  m.ingest(a, {
+    ...msg(phone, 'media', 2000),
+    media: { name: 'demo.jpg', mime: 'image/jpeg', size: 4 },
+    pointer: 'test',
+  });
+  await m.fetchOne(
+    a,
+    {
+      async download() {
+        return Readable.from([Buffer.from('test')]);
+      },
+    },
+    () => true,
+  );
+  m.ingest(a, msg(lid, 'first'));
+  m.ingest(a, msg('222@lid', 'only'));
+  m.ingest(a, msg('333@lid', 'unverified'));
+  m.ingest(a, msg('111@g.us', 'group'));
+  m.flush(a, -1);
+  s.run(
+    "INSERT INTO requests VALUES(?, 'request','signature','accepted',?)",
+    account,
+    JSON.stringify({ chat: phone, id: 'later' }),
+  );
+  setProfile('reader', { accounts: [account], permissions: ['read'], chats: { demo: [phone, lid] } });
+  const preview = consolidate(s, a);
+  assert.deepEqual(
+    [preview.split, preview.single, preview.folders, preview.attachments, preview.unverified],
+    [1, 1, 3, 1, 1],
+  );
+  assert.ok(preview.confirmation);
+  assert.equal(preview.conflicts.length, 0);
+  assert.equal(s.usage(account).messages, 6);
+  const old = m.dir(a, phone);
+  assert.ok(consolidate(s, a, preview.confirmation).applied);
+  assert.ok(!fs.existsSync(old));
+  assert.deepEqual(access('reader').chats.demo, [lid]);
+  const receipt = s.one<{ result: string; signature: string }>('SELECT * FROM requests')!;
+  assert.equal(JSON.parse(receipt.result).chat, lid);
+  assert.equal(receipt.signature, 'signature');
+  const dir = m.dir(a, lid);
+  assert.match(path.basename(dir), /^Example - 5511999990000-[a-f0-9]{10}$/);
+  assert.match(path.basename(m.dir(a, '222@lid')), /^5511999990001-[a-f0-9]{10}$/);
+  const chat = JSON.parse(fs.readFileSync(filePath(dir, 'contact.json'), 'utf8'));
+  const page = parsePage(fs.readFileSync(filePath(dir, isoDay(at) + '.md'), 'utf8'), chat, isoDay(at));
+  assert.deepEqual(
+    page.map((x) => x.id),
+    ['first', 'media', 'later'],
+  );
+  assert.equal(fs.readFileSync(filePath(dir, page[1].media!.file!), 'utf8'), 'test');
+  assert.equal(page[2].versions[0].text, 'Item later');
+  assert.equal(page[2].reactions?.[0].actors[0].id, lid);
+  assert.equal(consolidate(s, a).confirmation, undefined);
+  assert.ok(m.row(a, '333@lid', 'unverified') && m.row(a, '111@g.us', 'group'));
+  const api = new Api(new Sessions(s));
+  await assert.rejects(api.call('owner', 'messages.list', { account, chat: phone }), /Retired chat ID/);
+  await assert.rejects(api.call('reader', 'chats.map', { account }), /Permission/);
+  assert.equal(((await api.call('owner', 'chats.map', { account })) as unknown[]).length, 2);
+  m.detach(a);
+  m.reindex(a);
+  m.ingest(a, msg(phone, 'later', 3000), true);
+  m.react(a, phone, 'later', { type: 'actor', actor: { id: phone }, observedAt: at + 6000, emoji: null });
+  m.edit(a, phone, 'first', 'update', at + 7000);
+  m.deleted(a, phone, ['media']);
+  assert.equal(s.usage(account).messages, 6);
+  assert.equal(record(m.row(a, lid, 'later')!).reactionHistory?.length, 2);
+  assert.deepEqual(record(m.row(a, lid, 'later')!).reactions, []);
+  assert.equal(record(m.row(a, lid, 'first')!).text, 'update');
+  assert.ok(record(m.row(a, lid, 'media')!).deleted);
+  assert.equal(s.one('SELECT 1 FROM chats WHERE chat=?', phone), undefined);
+});
+
+test('deduplicate matching IDs, preserve reactions, reject different content and stale previews', (t) => {
+  const { s, m, a } = fixture(t);
+  m.ingest(a, msg(phone, 'same'));
+  m.ingest(a, msg(lid, 'same'));
+  m.react(a, phone, 'same', { type: 'actor', actor: { id: phone }, observedAt: at, emoji: '👍' });
+  m.react(a, lid, 'same', { type: 'actor', actor: { id: lid }, observedAt: at + 1, emoji: '❤️' });
+  m.flush(a);
+  const preview = consolidate(s, a);
+  assert.equal(preview.duplicates, 1);
+  m.ingest(a, msg(phone, 'more'));
+  m.flush(a);
+  assert.throws(() => consolidate(s, a, preview.confirmation), /Preview/);
+  consolidate(s, a, consolidate(s, a).confirmation);
+  assert.equal(s.usage(account).messages, 2);
+  const data = record(m.row(a, lid, 'same')!);
+  assert.equal(data.reactionHistory?.length, 2);
+  assert.equal(data.reactions?.[0].emoji, '❤️');
+});
+test('conflicts preserve both folders, local files and access grants', (t) => {
+  const { s, m, a } = fixture(t);
+  m.ingest(a, msg(phone, '1'));
+  m.ingest(a, { ...msg(lid, '1'), text: 'different' });
+  m.flush(a);
+  assert.match(consolidate(s, a).conflicts[0].reason, /Conflicting/);
+  const extra = path.join(m.dir(a, lid), 'mine.txt');
+  fs.writeFileSync(extra, 'keep');
+  assert.match(consolidate(s, a).conflicts[0].reason, /Untracked/);
+  setProfile('reader', { accounts: [account], permissions: ['read'], chats: { demo: [lid] } });
+  const report = consolidate(s, a);
+  assert.match(report.conflicts[0].reason, /permissions/);
+  consolidate(s, a, report.confirmation);
+  assert.deepEqual(access('reader').chats.demo, [lid]);
+  assert.equal(fs.readFileSync(extra, 'utf8'), 'keep');
+  assert.ok(fs.existsSync(m.dir(a, lid)));
+  assert.equal(s.usage(account).messages, 2);
+});
+test('rollback after the filesystem swap restores originals and leaves no staging directory', (t) => {
+  const { s, m, a } = fixture(t);
+  m.ingest(a, msg(phone, 'one'));
+  m.ingest(a, msg(lid, 'two'));
+  m.flush(a);
+  const before = fs.readdirSync(a.root);
+  const plan = consolidate(s, a);
+  s.db.exec(
+    "CREATE TRIGGER refuse BEFORE INSERT ON chat_addresses BEGIN SELECT RAISE(ABORT,'simulated'); END",
+  );
+  assert.throws(() => consolidate(s, a, plan.confirmation), /simulated/);
+  assert.deepEqual(fs.readdirSync(a.root), before);
+  assert.ok(m.row(a, phone, 'one') && m.row(a, lid, 'two'));
+  assert.equal(s.one('SELECT 1 FROM maintenance'), undefined);
+});
+test('fresh accounts bind verified pairs on first use and keep scoped or cleaned chats separate', (t) => {
+  const { s, m, a, tmp } = fixture(t);
+  const fresh = s.add('fresh', 'whatsapp', path.join(tmp, 'fresh'), 0, 0);
+  observe(s, a, phone, lid);
+  observe(s, fresh, phone, lid);
+  m.ingest(fresh, msg(phone, 'one'));
+  m.ingest(fresh, msg(lid, 'one'));
+  m.contact(fresh, { id: phone, name: 'Example' });
+  assert.equal(s.usage('fresh').messages, 1);
+  assert.equal(m.row(fresh, phone, 'one')!.chat, lid);
+  assert.equal(m.room(fresh, lid).phone, '5511999990000');
+  assert.throws(() => m.room(a, lid));
+  m.ingest(a, msg(phone, 'prior'));
+  m.flush(a);
+  s.run("INSERT INTO cuts VALUES(?,?,'media',1)", account, phone);
+  assert.match(consolidate(s, a).conflicts[0].reason, /cleanup/);
+  const tg = s.add('tg', 'telegram', path.join(tmp, 'tg'), 0, 0);
+  assert.throws(() => consolidate(s, tg), /WhatsApp/);
+});
+test('local maintenance locks out concurrent sync and confirmation survives a process restart', async (t) => {
+  const { s, m, a } = fixture(t);
+  m.ingest(a, msg(phone, 'one'));
+  m.flush(a);
+  const args = ['chats', 'consolidate', '--account', account];
+  const live = await listen(() => new Api(new Sessions(s)));
+  try {
+    assert.notEqual(spawnSync(cmd, args, { timeout: 5000 }).status, 0);
+  } finally {
+    live.close();
+  }
+  const preview = JSON.parse(execFileSync(cmd, args, { encoding: 'utf8' }));
+  assert.ok(preview.confirmation);
+  assert.ok(
+    JSON.parse(execFileSync(cmd, [...args, '--confirmation', preview.confirmation], { encoding: 'utf8' }))
+      .applied,
+  );
+  assert.equal(m.row(a, lid, 'one')!.chat, lid);
+});

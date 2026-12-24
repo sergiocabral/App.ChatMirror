@@ -31,6 +31,9 @@ export class Store {
  CREATE TABLE IF NOT EXISTS cuts(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,chat TEXT,part TEXT,until INTEGER,PRIMARY KEY(account,chat,part));
  CREATE TABLE IF NOT EXISTS requests(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,key TEXT, signature TEXT,status TEXT,result TEXT, PRIMARY KEY(account,key));
  CREATE TABLE IF NOT EXISTS garbage(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,path TEXT,PRIMARY KEY(account,path));
+ CREATE TABLE IF NOT EXISTS consolidation_preview(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,digest TEXT,token TEXT,expires INTEGER);
+ CREATE TABLE IF NOT EXISTS unified(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
+ CREATE TABLE IF NOT EXISTS chat_addresses(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,phone TEXT NOT NULL,lid TEXT NOT NULL,PRIMARY KEY(account,phone),UNIQUE(account,lid));
  CREATE TABLE IF NOT EXISTS maintenance(id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,done INTEGER NOT NULL);
  PRAGMA user_version=1;`);
     recover(this);
@@ -86,15 +89,18 @@ export class Store {
       !fs.existsSync(dir) || fs.readdirSync(dir).length === 0,
       'Directory is not empty. Use reconnect for existing archives.',
     );
-    this.run(
-      'INSERT INTO accounts(id,provider,root,days,since,quota) VALUES(?,?,?,?,?,?)',
-      id,
-      provider,
-      dir,
-      days,
-      days === 0 ? 0 : Date.now() - days * 86400000,
-      quota,
-    );
+    this.tx(() => {
+      this.run(
+        'INSERT INTO accounts(id,provider,root,days,since,quota) VALUES(?,?,?,?,?,?)',
+        id,
+        provider,
+        dir,
+        days,
+        days === 0 ? 0 : Date.now() - days * 86400000,
+        quota,
+      );
+      if (provider === 'whatsapp') this.run('INSERT INTO unified VALUES(?)', id);
+    });
     return this.account(id);
   }
   validateRoot(dir: string) {
