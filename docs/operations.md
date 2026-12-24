@@ -104,7 +104,11 @@ chatmirror accounts rename --account demo --new-alias demo-wa
 chatmirror accounts rename --account demo --new-alias demo-wa --confirmation TOKEN
 ```
 
-The standard provider directory moves to the new alias. A custom mirror stays in place. The private session moves with the alias. Existing explicit profile scopes follow it, while wildcard grants still include future accounts. The operation refuses pre-existing destinations or grants for the new alias. Wait for any active transfers and imports first. A running account briefly disconnects and reconnects using its saved login. Paused and offline accounts keep their state.
+The standard provider directory moves to the new alias. A custom mirror stays in place. The private session moves with the alias. Existing explicit profile scopes follow it, while wildcard grants still include future accounts. The operation refuses pre-existing destinations or grants for the new alias. Paused and offline accounts keep their state.
+
+During a history import, **C → Rename alias** asks before interrupting synchronization. Press **Enter** to cancel or **Y** to continue. Finish pairing, sending and attachment transfers first. If the preview changes, review it again. Once confirmed, the service briefly blocks new requests, closes the selected provider without logging out and waits up to 30 seconds for the close and history reader. A timeout leaves the alias unchanged. Wait for disconnection to finish before retrying. If the status says `restart required`, restart ChatMirror first.
+
+After saving pending pages and changing the alias, ChatMirror requests a new connection for a previously running account. Press **Enter** on the main menu or run `chatmirror accounts list`. The rename is already saved even if the network is unavailable. Check `retrying` or `login required` under the **new** alias. A successful connection starts the normal history pass using the saved window and last completed checkpoint. Earlier warnings and failed downloads stay in place. Use **Sync → Resume** only if you also want to retry failed downloads.
 
 After an interruption, start the same installation with the same private storage and mirror mounted. Recovery runs before synchronization. Keep the index, profiles, sessions and mirror together in backups.
 

@@ -25,3 +25,8 @@
 - Added immediate alias validation and confirmed rename across the terminal, CLI, RPC and MCP. Recovery covers private sessions, directories, profiles and the index.
 - Added an offline preview and migration for verified WhatsApp conversations. Tested synthetic archives written by 1.0.0 and 1.1.1, including observed reactions in 1.1.1.
 - Added paginated, read-only conversation selection and scoped name and phone search. The original JSON list remains available.
+
+## 1.2.1
+
+- Allow a confirmed alias change during history import. Wait for the selected provider and import to stop, preserve the login and archive, and report reconnection separately.
+- Tested both providers with synthetic imports, including cancellation, late callbacks, failed and delayed closes, destination conflicts, shutdown and network failure after commit.

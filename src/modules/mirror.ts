@@ -261,6 +261,10 @@ export class Mirror {
       fs.rmSync(filePath(a.root, item.path), { force: true });
       s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, item.path);
     }
+    this.writePages(a, limit, cleanup);
+  }
+  writePages(a: Account, limit: number, cleanup = false) {
+    const s = this.store;
     for (const p of s.all<Page>('SELECT * FROM pages WHERE account=? AND dirty=1 LIMIT ?', a.id, limit)) {
       const dir = this.dir(a, p.chat),
         file = filePath(dir, p.day + '.md');

@@ -28,7 +28,7 @@ type Running = {
   status: string;
   ready: boolean;
   busy: boolean;
-  syncing: boolean;
+  history?: Promise<void>;
   count: number;
   stopping?: boolean;
   reject?: (e: Error) => void;
@@ -46,38 +46,67 @@ export class Sessions {
   closing = false;
   maintenance?: Promise<void>;
   stopping = new Set<string>();
-  async exclusive(a: Account, apply: () => string) {
+  private restart(id: string) {
+    if (this.closing || this.s.one('SELECT id FROM maintenance')) return false;
+    const a = this.s.account(id);
+    if (a.active !== 1 || a.paused) return false;
+    this.states.delete(id);
+    void this.connect(a).catch(() => {
+      // An early local failure (e.g. session permissions) may precede provider retry handling.
+      if (!this.closing && !this.clients.has(id) && !this.states.has(id))
+        this.states.set(id, 'reconnect failed');
+    });
+    return true;
+  }
+  private async drain(a: Account) {
+    this.states.set(a.id, 'disconnecting');
+    const stopped = this.stop(a, false, { drain: true });
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const result = await Promise.race([
+        stopped,
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), 30000);
+        }),
+      ]);
+      if (result === undefined) {
+        // A late close can only restart the original account. Never run a delayed rename.
+        void stopped.then((ok) => {
+          if (ok) this.restart(a.id);
+        });
+        throw new PublicError('Close timed out. Alias unchanged. Wait for disconnect or restart ChatMirror.');
+      }
+      check(result, 'Could not close the provider safely. Alias unchanged. Restart ChatMirror.');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  async exclusive(a: Account, apply: (flush: boolean) => string) {
     const entry = this.clients.get(a.id);
-    check(
-      !this.closing &&
-        !this.maintenance &&
-        !this.stopping.has(a.id) &&
-        (!entry || (entry.ready && !entry.syncing && !entry.busy)),
-      'Account is busy. Wait for connection, import and transfers to finish.',
-    );
+    check(!this.closing && !this.maintenance && !this.stopping.has(a.id), 'Account is stopping.');
+    check(!entry || entry.ready, 'Wait for pairing or connection to finish.');
+    check(!entry?.busy, 'Wait for attachment transfers to finish.');
     const done = Promise.withResolvers<void>();
     this.maintenance = done.promise;
+    const hadRetry = this.retry.has(a.id);
+    const previous = this.states.get(a.id);
     let current = a.id;
-    const reconnect = !!entry || this.retry.has(a.id);
+    let reconnect = false;
     try {
-      const stopped = await this.stop(a, false);
-      check(!entry || stopped, 'Could not close the provider safely.');
+      if (entry) await this.drain(a);
+      else await this.stop(a, false); // Cancel a scheduled reconnect before touching its paths.
+      reconnect = !!entry || hadRetry;
       check(!this.closing, 'ChatMirror is stopping.');
-      current = apply();
-      if (current !== a.id) {
-        const status = this.states.get(a.id);
-        this.states.delete(a.id);
-        if (status) this.states.set(current, status);
-        this.attempts.delete(a.id);
-      }
+      current = apply(!!entry && !a.paused);
+      this.states.delete(a.id);
+      this.attempts.delete(a.id);
+      if (!reconnect && previous) this.states.set(current, previous);
     } finally {
       this.maintenance = undefined;
       done.resolve();
-      if (reconnect && !this.closing && !this.s.one('SELECT id FROM maintenance')) {
-        const fresh = this.s.account(current);
-        if (fresh.active === 1 && !fresh.paused) void this.connect(fresh).catch(() => {});
-      }
+      if (reconnect) reconnect = this.restart(current);
     }
+    return reconnect;
   }
   constructor(store: Store, create: Factory = factory) {
     this.s = store;
@@ -102,7 +131,7 @@ export class Sessions {
       since: a.since ? new Date(a.since).toISOString() : 'all',
       last: a.last ? new Date(a.last).toISOString() : null,
       issue: a.gap,
-      syncing: !!this.clients.get(a.id)?.syncing,
+      syncing: !!this.clients.get(a.id)?.history,
       ...this.s.usage(a.id),
     };
   }
@@ -140,7 +169,7 @@ export class Sessions {
     check(r?.ready && r.client && !r.stopping && !a.paused, 'Account is offline or paused.');
     return r.client;
   }
-  async stop(a: Account, logout: boolean) {
+  async stop(a: Account, logout: boolean, { drain = false } = {}) {
     clearTimeout(this.retry.get(a.id));
     this.retry.delete(a.id);
     const r = this.clients.get(a.id);
@@ -149,13 +178,17 @@ export class Sessions {
     r.stopping = true;
     this.clients.delete(a.id);
     r.reject?.(new PublicError('Session closed.'));
+    let closed = false;
     try {
       await r.client?.close(logout);
-      return !!r.client;
+      if (drain) await r.history;
+      closed = !!r.client;
+      return closed;
     } catch {
       return false;
     } finally {
-      this.stopping.delete(a.id);
+      if (drain && !closed) this.states.set(a.id, 'restart required');
+      else this.stopping.delete(a.id);
     }
   }
   async remove(a: Account, files: boolean) {
@@ -182,7 +215,7 @@ export class Sessions {
   async resume(a: Account, days?: number) {
     check(a.active === 1, 'Reconnect in the local menu.');
     const r = this.clients.get(a.id);
-    check(!r || (r.ready && !r.syncing), 'Account is still connecting or importing.');
+    check(!r || (r.ready && !r.history), 'Account is still connecting or importing.');
     const since =
       days === undefined ? a.since : days === 0 ? 0 : Math.min(a.since, Date.now() - days * dayMs);
     this.s.run(
@@ -197,9 +230,8 @@ export class Sessions {
     else void this.connect(fresh).catch(() => {});
   }
   sync(a: Account, r: Running, since: number) {
-    if (!r.client || r.syncing || !this.live(a, r)) return;
-    r.syncing = true;
-    void r.client
+    if (!r.client || r.history || !this.live(a, r)) return;
+    r.history = r.client
       .history(since)
       .then(() => {
         if (this.live(a, r) && !this.s.account(a.id).paused)
@@ -210,18 +242,19 @@ export class Sessions {
           this.m.gap(a, 'History incomplete. Use sync resume to retry.');
       })
       .finally(() => {
-        r.syncing = false;
+        r.history = undefined;
       });
   }
   async connect(account: Account, pair?: Pair) {
     let a = account;
     check(!this.maintenance || !pair, 'Maintenance in progress.');
+    check(!this.stopping.has(a.id), 'Account is stopping. Check account status.');
     check(this.s.account(a.id).root === a.root, 'Account changed. Select it again.');
     check(!this.clients.has(a.id) && !this.closing, 'Account already connected or connecting.');
     clearTimeout(this.retry.get(a.id));
     this.retry.delete(a.id);
     const dir = privateDir(sessionDir(a.id));
-    const r: Running = { status: 'connecting', ready: false, syncing: false, busy: false, count: 0 };
+    const r: Running = { status: 'connecting', ready: false, busy: false, count: 0 };
     this.clients.set(a.id, r);
     const live = () => this.live(a, r);
     const active = () => live() && r.ready && !this.s.account(a.id).paused;

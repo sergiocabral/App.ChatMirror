@@ -458,9 +458,13 @@ export class WhatsApp implements Client {
     try {
       if (logout) await socket?.logout();
     } finally {
-      await socket?.end(undefined).catch(() => {});
-      this.db?.close();
-      this.db = undefined;
+      try {
+        await socket?.end(undefined);
+      } finally {
+        await this.tail;
+        this.db?.close();
+        this.db = undefined;
+      }
     }
   }
 }
