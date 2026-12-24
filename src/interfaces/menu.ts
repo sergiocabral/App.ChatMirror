@@ -275,6 +275,7 @@ export async function menu(api: Api) {
       const plan = (await call('accounts.rename', args)) as {
         root: string;
         moveDefault: boolean;
+        interruptHistory: boolean;
         confirmation: string;
       };
       console.log(a.id + ' → ' + id);
@@ -285,9 +286,27 @@ export async function menu(api: Api) {
             : 'Keep custom mirror at ' + a.root,
         ),
       );
-      if (await yes('Rename, update profiles and reconnect if running?')) {
-        await call('accounts.rename', { ...args, confirmation: plan.confirmation });
+      if (plan.interruptHistory) {
+        console.log(
+          wrap(
+            'History synchronization is running. It will be interrupted and restarted automatically. Your saved messages and login will be preserved.',
+          ),
+        );
+      }
+      const prompt = plan.interruptHistory
+        ? 'Rename account and restart synchronization?'
+        : 'Rename, update profiles and reconnect if running?';
+      if (await yes(prompt)) {
+        const result = (await call('accounts.rename', { ...args, confirmation: plan.confirmation })) as {
+          reconnect: string;
+        };
         console.log('Renamed ' + a.id + ' → ' + id);
+        if (result.reconnect === 'pending')
+          console.log(
+            wrap(
+              'Reconnection requested. Press Enter on the main menu to refresh the connection and history status.',
+            ),
+          );
       }
       return;
     }

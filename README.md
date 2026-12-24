@@ -35,9 +35,9 @@ Run one instance at a time. `npm start` reconnects saved accounts and opens the 
 
 Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
-### Upgrading to 1.2.0
+### Upgrading to 1.2.1
 
-[Rename an alias](./docs/operations.md#account-aliases) without pairing again. Existing WhatsApp archives retain their layout until the owner [previews and confirms consolidation](./docs/operations.md#consolidate-whatsapp-direct-chats) offline. This combines verified phone and linked-ID folders. Refresh saved chat IDs after migration.
+[Rename an alias](./docs/operations.md#account-aliases) without pairing again. During history import, **C → Rename alias** offers to stop and restart synchronization for that account. Press **Enter** on the main menu to check reconnection. Existing WhatsApp archives retain their layout until the owner [previews and confirms consolidation](./docs/operations.md#consolidate-whatsapp-direct-chats) offline. This combines verified phone and linked-ID folders. Refresh saved chat IDs after migration.
 
 ## Commands
 

@@ -134,4 +134,6 @@ Remote requests cannot use the owner's `--file` or `--out` shortcuts. The RPC an
 ./bin/chatmirror chats browse --account demo-tg --view contacts --offset 12
 ```
 
-`accounts.rename` takes `account` and `newAlias`, then the same arguments and `confirmation` after review. It requires `manage` and full conversation scope on the selected account. Saved explicit grants move to the new alias. `chats.map` is local-owner only. Offline consolidation is unavailable through SSH gateway, RPC or MCP. Refresh IDs with `chats.list` after an owner migration.
+`accounts.rename` takes `account` and `newAlias`, then the same arguments and `confirmation` after review. Check `interruptHistory` in the preview. When true, confirmation stops the selected import and schedules synchronization after reconnecting. A change in import state requires a fresh preview. The confirmation expires after five minutes and can only be used once. A successful response includes `renamed: true` and `reconnect` set to `pending` or `not_requested`. Use `accounts.list` to check the connection independently. If the response is lost, check both aliases before retrying.
+
+The operation requires `manage` and full conversation scope on the selected account. Saved explicit grants move to the new alias. `chats.map` is local-owner only. Offline consolidation is unavailable through SSH gateway, RPC or MCP. Refresh IDs with `chats.list` after an owner migration.

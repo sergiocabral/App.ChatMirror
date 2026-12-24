@@ -57,7 +57,7 @@ add(
 add(
   'accounts.rename',
   'manage',
-  'Preview an alias change. Pass the returned confirmation within five minutes to apply.',
+  'Preview an alias change. Review interruptHistory and confirm within five minutes to rename and restart any active import.',
   { account, newAlias: str, confirmation: str.optional() },
 );
 add('accounts.configure', 'manage', 'Update disk quota in bytes.', { account, quota });
@@ -165,15 +165,16 @@ export class Api {
       this.calls--;
     }
   }
-  private async maintenance(a: Account, commit: () => string) {
+  private async maintenance(a: Account, commit: (flush: boolean) => string) {
     this.messenger.files.reap();
     check(
       this.calls === 1 && ![...this.messenger.files.pending.values()].some((u) => u.account === a.id),
       'Wait for pending requests or uploads to finish.',
     );
-    await this.sessions.exclusive(a, commit);
+    const reconnect = await this.sessions.exclusive(a, commit);
     this.cleanup.tokens.clear();
     this.previews.pending.clear();
+    return reconnect;
   }
   private async execute(owner: string, op: string, input: unknown): Promise<unknown> {
     const p = access(owner);
@@ -227,6 +228,7 @@ export class Api {
       return { id: v.account, status: 'Local login required. Select Connect in the terminal.' };
     }
     const a = store.account(v.account);
+    check(!s.stopping.has(a.id), 'Account is stopping. Check account status.');
     if (v.chat)
       check(
         canonical(store, a, v.chat) === v.chat,
@@ -235,18 +237,31 @@ export class Api {
     switch (op) {
       case 'accounts.rename': {
         const plan = renamePlan(store, a, v.newAlias);
-        const confirmation = this.previews.verify({ owner, plan }, v.confirmation);
+        const interruptHistory = !!s.clients.get(a.id)?.history;
+        const confirmation = this.previews.verify({ owner, plan, interruptHistory }, v.confirmation);
+        let reconnect;
         if (!confirmation) {
-          await this.maintenance(a, () => {
+          const requested = await this.maintenance(a, (flush) => {
+            const fresh = access(owner);
+            check(fresh.permissions.includes('manage') && permitted(fresh, a.id), 'Permission denied.');
+            allowChat(fresh, a.id);
             const current = renamePlan(store, store.account(a.id), v.newAlias);
             check(JSON.stringify(current) === JSON.stringify(plan), 'Preview changed. Preview again.');
+            if (flush) {
+              // Finish pending projections without consuming the attachment or cleanup queues.
+              s.m.writePages(a, -1);
+              check(!store.account(a.id).paused, 'Mirror writes paused. Check storage before renaming.');
+            }
             return rename(store, current);
           });
+          reconnect = requested ? 'pending' : 'not_requested';
         }
         return {
           account: a.id,
           newAlias: plan.newAlias,
           moveDefault: plan.moveDefault,
+          interruptHistory,
+          reconnect,
           ...(owner === 'owner' ? { oldRoot: a.root, root: plan.root } : {}),
           confirmation,
           renamed: !confirmation,

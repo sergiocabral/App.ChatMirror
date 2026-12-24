@@ -240,3 +240,41 @@ test('wizard retries alias before storage and recomputes the suggestion. Configu
   assert.match(output, /Telegram\/demo-tg/);
   assert.match(run('c\ndemo\nr\ndemo-wa\ny\nq\n'), /Keep custom mirror[\s\S]*Renamed demo → demo-wa/);
 });
+
+test('the menu warns before interrupting history and defaults to cancel', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-wizard-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const output = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { menu } from './src/interfaces/menu.ts';
+    import { Api } from './src/interfaces/api.ts';
+    import { Sessions } from './src/core/sessions.ts';
+    import { Store } from './src/core/store.ts';
+    const store = new Store();
+    store.settings.mirror=process.env.HOME+'/mirror';
+    const sessions=new Sessions(store,async(a,d,h)=>{
+      const history=Promise.withResolvers();
+      return { start:async()=>h.ready('test'), history:()=>history.promise, close:async()=>history.resolve() };
+    });
+    await sessions.connect(store.add('demo','whatsapp',undefined,30,0));
+    await menu(new Api(sessions));
+    await sessions.shutdown();
+    store.close();
+  `,
+    ],
+    {
+      env: { ...process.env, HOME: tmp, CHATMIRROR_HOME: path.join(tmp, 'state') },
+      input: 'c\ndemo\nr\nskip\n\nc\ndemo\nr\ndone\ny\nq\n',
+      encoding: 'utf8',
+      timeout: 5000,
+    },
+  );
+  assert.equal(output.match(/History synchronization is running/g)?.length, 2);
+  assert.match(output, /Rename account and restart synchronization\? \[y\/N\]/);
+  assert.doesNotMatch(output, /Renamed demo → skip/);
+  assert.match(output, /Renamed demo → done[\s\S]*Reconnection requested/);
+});
