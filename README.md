@@ -33,6 +33,12 @@ Run one instance at a time. `npm start` reconnects saved accounts and opens the 
 | D / L         | Check disk space or preview and confirm local cleanup |
 | P / Q         | Manage remote access profiles or quit                 |
 
+Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
+
+### Upgrading to 1.2.0
+
+[Rename an alias](./docs/operations.md#account-aliases) without pairing again. Existing WhatsApp archives retain their layout until the owner [previews and confirms consolidation](./docs/operations.md#consolidate-whatsapp-direct-chats) offline. This combines verified phone and linked-ID folders. Refresh saved chat IDs after migration.
+
 ## Commands
 
 With the app running, open a second terminal in the project folder. Replace `personal-wa` with your alias.
@@ -41,20 +47,21 @@ With the app running, open a second terminal in the project folder. Replace `per
 ./bin/chatmirror --help
 ./bin/chatmirror accounts list
 ./bin/chatmirror chats list --account personal-wa --limit 10
+./bin/chatmirror chats browse --account personal-wa --query Garden
 ./bin/chatmirror messages search --account personal-wa --text invoice
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 30d --part media
 ```
 
 Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output is JSON.
 
-| Area          | Actions                                           |
-| ------------- | ------------------------------------------------- |
-| `accounts`    | `list`, `add`, `reconnect`, `configure`, `remove` |
-| `chats`       | `list`                                            |
-| `messages`    | `list`, `search`, `send`, `reply`, `status`       |
-| `attachments` | `upload`, `download`                              |
-| `sync`        | `pause`, `resume`, `history`                      |
-| `cleanup`     | `preview`, `confirm`                              |
+| Area          | Actions                                                        |
+| ------------- | -------------------------------------------------------------- |
+| `accounts`    | `list`, `add`, `reconnect`, `configure`, `rename`, `remove`    |
+| `chats`       | `list`, `browse`, `map` (owner), `consolidate` (offline owner) |
+| `messages`    | `list`, `search`, `send`, `reply`, `status`                    |
+| `attachments` | `upload`, `download`                                           |
+| `sync`        | `pause`, `resume`, `history`                                   |
+| `cleanup`     | `preview`, `confirm`                                           |
 
 Account sign-in requires the interactive menu. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
 

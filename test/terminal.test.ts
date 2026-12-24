@@ -69,6 +69,7 @@ test('forced SSH gateway denies shell and file paths. MCP advertises profile-spe
   t.after(() => client.close());
   assert.deepEqual((await client.listTools()).tools.map((x) => x.name).sort(), [
     'accounts_list',
+    'chats_browse',
     'chats_list',
     'messages_list',
     'messages_search',
@@ -136,11 +137,11 @@ test('terminal lists conversations and shows messages with sanitized names and I
   store.close();
   const p = spawnSync(cmd, [], {
     encoding: 'utf8',
-    input: 'm\ndemo\nl\nm\ndemo\nv\n456\nq\n',
+    input: 'm\ndemo\nl\ni\n1\n\nb\nm\ndemo\nv\n456\nq\n',
     timeout: 4000,
   });
   assert.equal(p.status, 0);
-  assert.match(p.stdout, /Example.*456/);
+  assert.match(p.stdout, /Recent chats[\s\S]+Example[\s\S]+456[\s\S]+Read only · Example/);
   assert.match(p.stdout, /456.*42\nAlice\n  Hello/);
   assert.ok(!p.stdout.includes('\x1b'));
   assert.match(p.stdout, /Refresh.*extends history/);

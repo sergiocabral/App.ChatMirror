@@ -6,7 +6,7 @@ import { safeError } from '../core/model.ts';
 import { rpc } from './ipc.ts';
 
 export async function mcp(profile: string) {
-  const server = new McpServer({ name: 'chatmirror', version: '1.1.1' });
+  const server = new McpServer({ name: 'chatmirror', version: '1.2.0' });
   const invoke = rpc(profile);
   const rights = access(profile).permissions;
   for (const [method, action] of Object.entries(actions)) {

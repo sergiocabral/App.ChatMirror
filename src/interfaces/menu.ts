@@ -11,13 +11,13 @@ import {
   safeError,
   type Account,
   type Pair,
-  type Chat,
   type RecordData,
 } from '../core/model.ts';
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
 import { atomic, free, home } from '../core/disk.ts';
 import { reactionSummary } from '../modules/reactions.ts';
-import { accountBlock, historyWindow, wrap } from './terminal.ts';
+import type { Entry } from '../modules/browse.ts';
+import { conversations, accountBlock, historyWindow, wrap } from './terminal.ts';
 import { uploadFile } from './cli.ts';
 import type { Api } from './api.ts';
 const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : path.resolve(p));
@@ -166,30 +166,28 @@ export async function menu(api: Api) {
     }
   }
   async function browse(
-    action: 'chats.list' | 'messages.list' | 'messages.search',
+    action: 'messages.list' | 'messages.search',
     data: Record<string, unknown>,
+    ids = true,
   ) {
     const limit = 12;
     for (let offset = 0; ; offset += limit) {
-      const rows = (await call(action, { ...data, limit, offset })) as (Chat | RecordData)[];
+      const rows = (await call(action, { ...data, limit, offset })) as RecordData[];
       if (!rows.length) console.log(offset ? 'End of results.' : 'No matches.');
       for (const row of rows) {
-        if ('name' in row) {
-          console.log(
-            clean(row.name) + '  ·  ' + clean(row.id) + (row.kind ? '  ·  ' + clean(row.kind) : ''),
-          );
-          continue;
-        }
         const flags = [
           row.edited ? 'edited' : '',
           row.deleted ? 'deleted at source' : '',
-          row.replyTo ? 'reply to ' + clean(row.replyTo) : '',
+          row.replyTo ? (ids ? 'reply to ' + clean(row.replyTo) : 'reply') : '',
         ].filter(Boolean);
         console.log(
-          '\n' + new Date(row.at).toISOString() + '  ·  ' + clean(row.chat.id) + '  ·  ' + clean(row.id),
+          '\n' +
+            new Date(row.at).toISOString() +
+            (ids ? '  ·  ' + clean(row.chat.id) + '  ·  ' + clean(row.id) : ''),
         );
         console.log(
-          (row.mine ? 'Me' : clean(row.from)) + (flags.length ? ' (' + flags.join(', ') + ')' : ''),
+          (row.mine ? 'Me' : !ids && row.from === row.chat.id ? 'Contact' : clean(row.from)) +
+            (flags.length ? ' (' + flags.join(', ') + ')' : ''),
         );
         if (row.text) console.log('  ' + row.text.split('\n').map(clean).join('\n  '));
         if (row.media)
@@ -210,9 +208,21 @@ export async function menu(api: Api) {
   }
   async function compose() {
     const a = await account();
-    const mode = (await ask('[L] List chats  [V] View chat  [F] Find  [S] Send  [R] Reply: ')).toLowerCase();
+    const mode = (
+      await ask('[L] Recent chats  [V] View by ID\n[F] Find text  [S] Send  [R] Reply: ')
+    ).toLowerCase();
     const data = { account: a.id };
-    if (mode === 'l') return browse('chats.list', data);
+    if (mode === 'l')
+      return conversations(
+        a.id,
+        ask,
+        async (args) => (await call('chats.browse', args)) as { rows: Entry[]; total: number },
+        async (row, ids) => {
+          console.log(wrap('Read only · ' + row.label));
+          await browse('messages.list', { ...data, chat: row.id }, ids);
+          await ask('Enter to return to list: ');
+        },
+      );
     if (mode === 'f') return browse('messages.search', { ...data, text: await ask('Search: ') });
     if (!['v', 's', 'r'].includes(mode)) return;
     const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
