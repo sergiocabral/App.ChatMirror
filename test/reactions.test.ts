@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { useSqliteAuthState } from '@whiskeysockets/baileys';
 import { html, Long, Message, MessageReactions, PeersIndex, type tl } from '@mtcute/node';
 import { WhatsApp, whatsappMessage, whatsappReaction } from '../src/providers/whatsapp.ts';
 import { Telegram, telegramReactions } from '../src/providers/telegram.ts';
@@ -166,6 +167,87 @@ test('direct reactions preserve emoji messages and cannot forge headers or targe
   assert.ok(!md.includes('\u001b'));
   assert.equal(parsePage(md, change().chat, isoDay(at))[0].text, '👍');
   assert.equal(store.usage(a.id).messages, 1);
+});
+
+const lid = '123@lid',
+  phone = '456@s.whatsapp.net';
+const sourceAt = (remoteJid: string) => ({ ...original, key: { ...target, remoteJid } });
+const updateAt = (remoteJid: string, n: number, text: string) => {
+  const event = envelope(n, text);
+  return {
+    ...event,
+    key: { remoteJid, id: 'update' + n },
+    message: {
+      reactionMessage: {
+        ...event.message.reactionMessage,
+        key: { ...target, remoteJid },
+      },
+    },
+  };
+};
+async function mapped(t: TestContext) {
+  const fixture = await setup(t);
+  const wa = new WhatsApp('', fixture.hooks);
+  const db = (wa.db = await useSqliteAuthState({ dbPath: ':memory:', driver: 'node:sqlite' }));
+  t.after(() => db.close());
+  await db.state.keys.set({ 'lid-mapping': { '123_reverse': '456', '456': '123' } });
+  const read = (chat: string) => record(fixture.row(chat, target.id));
+  return { ...fixture, wa, db, read };
+}
+
+test('WhatsApp reactions and removals use the original direct chat across phone and LID addresses', async (t) => {
+  const { wa, read, store, a, m, page } = await mapped(t);
+  await wa.accept(sourceAt(phone), false);
+  const first = updateAt(lid, 1, '👍');
+  await wa.accept(first, false);
+  await wa.receiveReaction(
+    { ...target, remoteJid: lid },
+    { ...first.message.reactionMessage, key: first.key },
+  );
+  assert.equal(read(phone).reactionHistory?.length, 1);
+  assert.equal(read(phone).reactions?.[0].actors[0].id, phone);
+  assert.ok(!m.row(a, lid, target.id));
+  m.flush(a);
+  assert.match(fs.readFileSync(page(phone), 'utf8'), /Reactions\*\* · 👍 Rae/);
+  await wa.accept(updateAt(phone, 2, '❤️'), false);
+  await wa.accept(updateAt(lid, 3, ''), false);
+  assert.equal(read(phone).reactionHistory?.length, 3);
+  assert.deepEqual(read(phone).reactions, []);
+  assert.match(render(read(phone)), /Rae removed ❤️/);
+  await wa.receiveReaction(
+    { ...target, remoteJid: lid },
+    { key: { id: 'mine', remoteJid: lid, fromMe: true }, text: '👍' },
+  );
+  assert.equal(read(phone).reactions?.[0].actors[0].id, 'me');
+  assert.equal(store.usage(a.id).messages, 1);
+});
+
+test('queued phone reactions wait for their linked LID and never attach to an unrelated chat', async (t) => {
+  const { wa, read } = await mapped(t);
+  await wa.accept(updateAt(phone, 1, '👍'), false);
+  await wa.accept(sourceAt('789@lid'), false);
+  await wa.accept(sourceAt(chat), false);
+  assert.ok(!read('789@lid').reactionHistory);
+  assert.ok(!read(chat).reactionHistory);
+  await wa.accept(sourceAt(lid), true);
+  assert.equal(read(lid).reactions?.[0].actors[0].id, lid);
+  await wa.accept(updateAt(lid, 2, ''), false);
+  assert.deepEqual(read(lid).reactions, []);
+});
+
+test('ignore conflicting WhatsApp alias data and prefer exact matches', async (t) => {
+  const { wa, read, db } = await mapped(t);
+  await wa.accept(sourceAt(phone), false);
+  await db.state.keys.set({ 'lid-mapping': { '456': '789' } });
+  const event = updateAt(lid, 1, '👍');
+  await wa.accept({ ...event, key: { ...event.key, remoteJidAlt: phone } }, false);
+  assert.ok(!read(phone).reactionHistory);
+  await wa.accept(sourceAt(lid), false);
+  assert.equal(read(lid).reactions?.[0].emoji, '👍');
+  await db.state.keys.set({ 'lid-mapping': { '456': '123' } });
+  await wa.accept(updateAt(lid, 2, '❤️'), false);
+  assert.equal(read(lid).reactions?.[0].emoji, '❤️');
+  assert.ok(!read(phone).reactionHistory);
 });
 
 const who: tl.RawPeerUser = { _: 'peerUser', userId: 5 };

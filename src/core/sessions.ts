@@ -193,7 +193,18 @@ export class Sessions {
     );
     // A provider can deliver a reaction before the original in another
     // history batch. Never create standalone rows or persist unknown targets.
-    const pending = new Map<string, ReactionChange[]>();
+    type PendingReaction = { chat: string; alternate?: string; change: ReactionChange };
+    const pending = new Map<string, PendingReaction[]>();
+    // Use the original address for a direct-chat actor, including when a
+    // later removal arrives under the other verified address.
+    const deliver = (chat: string, id: string, event: PendingReaction) => {
+      const { change } = event;
+      const local =
+        chat !== event.chat && change.type === 'actor' && change.actor.id === event.chat
+          ? { ...change, actor: { ...change.actor, id: chat } }
+          : change;
+      return this.m.react(a, chat, id, local);
+    };
     let queued = 0,
       writes = 0;
     const roomForUpdate = () => {
@@ -260,32 +271,34 @@ export class Sessions {
         const fresh = this.s.account(a.id);
         if (!roomForUpdate()) throw new PublicError('Insufficient space.');
         this.m.ingest(fresh, m, history);
-        if (queued) {
-          const key = JSON.stringify([m.chat.id, m.id]);
-          const updates = pending.get(key);
-          if (updates) {
-            pending.delete(key);
-            queued -= updates.length;
-            for (const update of updates) this.m.react(fresh, m.chat.id, m.id, update);
-          }
+        const updates = pending.get(m.id);
+        if (updates) {
+          const remaining = updates.filter((event) => {
+            if (event.chat !== m.chat.id && event.alternate !== m.chat.id) return true;
+            deliver(m.chat.id, m.id, event);
+            return false;
+          });
+          queued -= updates.length - remaining.length;
+          if (remaining.length) pending.set(m.id, remaining);
+          else pending.delete(m.id);
         }
         if (++r.count % 64 === 0) {
           this.m.flush(fresh, 4);
           await new Promise<void>((ok) => setImmediate(ok));
         }
       },
-      react: (chat, id, change) => {
+      react: (chat, id, change, alternate) => {
         if (!active() || !chat || !id || !roomForUpdate()) return;
-        if (this.m.react(a, chat, id, change)) return;
+        const event = { chat, alternate, change };
+        if (deliver(chat, id, event) || (alternate && deliver(alternate, id, event))) return;
         if (queued >= 2048) {
           const first = pending.keys().next().value!;
           queued -= pending.get(first)!.length;
           pending.delete(first);
         }
-        const key = JSON.stringify([chat, id]);
-        const updates = pending.get(key) ?? [];
-        updates.push(change);
-        pending.set(key, updates);
+        const updates = pending.get(id) ?? [];
+        updates.push(event);
+        pending.set(id, updates);
         queued++;
       },
       get: (chat, id) => {
