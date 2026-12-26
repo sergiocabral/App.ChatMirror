@@ -29,6 +29,8 @@ const paths = {
   whatsapp:
     'M4 20l1.2-4A9.1 9.1 0 1 1 8 19Z M8.6 7.6q-1.3 1.2-.2 3.5t3.4 3.8q2.8 1.6 4.2.3l.4-1.3-2.6-1.2-1 1a8 8 0 0 1-3-3l.9-1-1-2.3z',
   telegram: 'M21 4 3 11l6 2 9-6-7.5 7 .2 4.7L14 16l4.5 3Z',
+  email: 'M3 5h18v14H3ZM3 7l9 6 9-6',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
 };
 export const $ = (id) => document.getElementById(id);
 export function el(tag, cls, ...children) {

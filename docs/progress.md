@@ -35,3 +35,10 @@
 
 - Added the [optional local web interface](./web.md) for conversations and account management. Terminal and headless startup honor the same owner preference. Existing installations stay off until enabled.
 - Tested persistence, port conflicts, gateway restrictions, request checks, media, pairing and receipt recovery with fake providers. Desktop and mobile Chromium tests exercise account changes, replies, search, attachments and an interrupted response.
+
+## 1.4.0
+
+- Added [email inboxes](./operations.md#email-inboxes) over IMAP as a third, receive-only provider, with the same folders, search, permissions and limits as the others. No database migration is needed.
+- Added `messages.delete` to the terminal, CLI, RPC, MCP and web interface, under the existing `cleanup` permission. A preview and its confirmation move emails to the Trash of the server and remove the local copies.
+- Tested with a synthetic IMAP server over TLS. The cases cover exact attachments, live arrival, a read-only inbox, lost connections, incomplete listings, refused logins, untrusted certificates, renumbered inboxes, expired copies, deletion scopes, missing or old text encodings and hostile HTML. Also checked against a disposable Dovecot server with invented emails.
+- Files of one message and messages of the same second now appear in the web interface in the order of the daily page.

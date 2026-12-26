@@ -9,6 +9,8 @@ const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCas
 
 function title(row: Contact) {
   const name = clean(row.name || '').trim();
+  // Senders often share a name. Only the address tells them apart.
+  if (row.kind === 'email') return name && name !== row.id ? name + ' <' + row.id + '>' : row.id;
   if (
     name !== row.id &&
     !(row.id.endsWith('@lid') && name === row.id.split('@')[0]) &&
@@ -19,6 +21,7 @@ function title(row: Contact) {
   return row.phone ? clean(row.phone) : '';
 }
 function kind(row: Contact) {
+  if (row.kind === 'email') return 'Email';
   if (row.kind === 'channel' || row.id.endsWith('@newsletter')) return 'Channel';
   if (row.kind?.includes('group') || row.id.endsWith('@g.us')) return 'Group';
   return 'Direct';

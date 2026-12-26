@@ -89,8 +89,14 @@ export function commitMaintenance(s: Store, plan: Plan, update: () => void, prep
     recover(s);
   }
 }
+const validity = 300000;
 export class Previews {
   pending = new Map<string, { digest: string; until: number }>();
+  // The moment of a preview. A relative date keeps its meaning until the confirmation.
+  time(token = '') {
+    const found = this.pending.get(token);
+    return found ? found.until - validity : Date.now();
+  }
   verify(input: unknown, token?: string) {
     for (const [k, p] of this.pending) if (p.until <= Date.now()) this.pending.delete(k);
     const digest = hash(JSON.stringify(input));
@@ -102,7 +108,7 @@ export class Previews {
     }
     check(this.pending.size < 256, 'Too many previews. Wait for expiry.');
     const confirmation = randomUUID();
-    this.pending.set(confirmation, { digest, until: Date.now() + 300000 });
+    this.pending.set(confirmation, { digest, until: Date.now() + validity });
     return confirmation;
   }
 }

@@ -32,6 +32,7 @@ const allowed = new Set([
   'messages.send',
   'messages.reply',
   'messages.status',
+  'messages.delete',
   'attachments.upload',
   'sync.pause',
   'sync.resume',

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomic, directory, filePath, free, hash, home, label, within } from '../core/disk.ts';
 import {
@@ -218,6 +219,21 @@ export class Mirror {
         }
     }
   }
+  // A file leaves with the next flush, once the change to the index is safe.
+  unlink(a: Account, r: Row) {
+    const file = record(r).media?.file;
+    if (file)
+      this.store.run(
+        'INSERT OR IGNORE INTO garbage VALUES(?,?)',
+        a.id,
+        this.room(a, r.chat).folder + '/' + file,
+      );
+  }
+  drop(a: Account, r: Row) {
+    this.unlink(a, r);
+    this.store.run('DELETE FROM messages WHERE account=? AND chat=? AND id=?', a.id, r.chat, r.id);
+    this.mark(a, r.chat, r.day);
+  }
   canWrite(a: Account, delta: number, scratch = delta, priorSize?: number) {
     return (
       free(a.root) - Math.max(0, scratch) >= this.store.settings.reserveBytes &&
@@ -277,6 +293,7 @@ export class Mirror {
       if (!rows.length) {
         fs.rmSync(file, { force: true });
         s.run('DELETE FROM pages WHERE account=? AND chat=? AND day=?', a.id, p.chat, p.day);
+        if (a.provider === 'email') this.forget(a, p.chat);
         continue;
       }
       const text = '# ' + p.day + ' (UTC)\n\n' + rows.map((r) => render(record(r))).join('');
@@ -295,6 +312,20 @@ export class Mirror {
         p.day,
       );
     }
+  }
+  // Unlike a contact, a sender only exists here because of its emails.
+  forget(a: Account, chat: string) {
+    for (const table of ['messages', 'pages'])
+      if (this.store.one(`SELECT 1 FROM ${table} WHERE account=? AND chat=? LIMIT 1`, a.id, chat)) return;
+    const dir = this.dir(a, chat);
+    fs.rmSync(filePath(dir, 'contact.json'), { force: true });
+    for (const folder of [path.join(dir, 'attachments'), dir])
+      try {
+        fs.rmdirSync(folder);
+      } catch {
+        // Missing, or with a file that is not ours.
+      }
+    this.store.run('DELETE FROM chats WHERE account=? AND chat=?', a.id, chat);
   }
   detach(a: Account) {
     this.flush(a, -1, true);

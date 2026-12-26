@@ -8,6 +8,7 @@ import type { TestContext } from 'node:test';
 import { Store } from '../src/core/store.ts';
 import { Sessions } from '../src/core/sessions.ts';
 import { Api } from '../src/interfaces/api.ts';
+import { Email } from '../src/providers/email.ts';
 import { WebServer } from '../src/web/server.ts';
 import type { Factory, Hooks, Outgoing } from '../src/core/model.ts';
 
@@ -38,8 +39,9 @@ export async function fixture(t: TestContext) {
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
   );
-  const factory: Factory = async (a, _dir, h) => {
+  const factory: Factory = async (a, dir, h) => {
     hooks[a.id] = h;
+    if (a.provider === 'email') return new Email(dir, h);
     return {
       async start(pair) {
         if (pair && a.provider === 'telegram') {

@@ -133,7 +133,7 @@ function overview() {
               ' connected · ' +
               count(accounts.reduce((v, a) => v + a.messages, 0)) +
               ' saved messages'
-          : 'Connect WhatsApp or Telegram to start your archive.',
+          : 'Connect WhatsApp, Telegram or an email inbox to start your archive.',
       ),
     ),
     button('Add account', admin.add, 'primary', 'plus'),
@@ -144,7 +144,7 @@ function overview() {
       el(
         'div',
         'card welcome',
-        row(providerIcon('whatsapp'), providerIcon('telegram')),
+        row(providerIcon('whatsapp'), providerIcon('telegram'), providerIcon('email')),
         el('h2', '', 'Your accounts will appear here'),
         muted('Link your first account to browse messages and manage synchronization.'),
       ),

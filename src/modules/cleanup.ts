@@ -115,24 +115,12 @@ export class Cleanup {
       for (const row of this.rows(a, cut)) store.run('INSERT INTO purge_set VALUES(?,?)', row.chat, row.id);
       for (const item of store.db.prepare('SELECT * FROM purge_set').iterate()) {
         const r = this.m.row(a, String(item.chat), String(item.id))!;
-        const m = record(r);
-        if (cut.part !== 'text' && m.media?.file) {
-          const folder = this.m.room(a, r.chat).folder;
-          store.run('INSERT OR IGNORE INTO garbage VALUES(?,?)', a.id, folder + '/' + m.media.file);
-        }
-        const keep = this.stripped(m, cut.part);
-        if (keep)
-          this.m.save(
-            a,
-            keep,
-            cut.part === 'media' ? null : r.pointer,
-            cut.part === 'media' ? '' : r.download,
-            cut.part === 'media' ? 0 : r.bytes,
-          );
-        else {
-          store.run('DELETE FROM messages WHERE account=? AND chat=? AND id=?', a.id, r.chat, r.id);
-          this.m.mark(a, r.chat, r.day);
-        }
+        const keep = this.stripped(record(r), cut.part);
+        if (!keep) this.m.drop(a, r);
+        else if (cut.part === 'media') {
+          this.m.unlink(a, r);
+          this.m.save(a, keep, null, '', 0);
+        } else this.m.save(a, keep, r.pointer, r.download, r.bytes);
       }
       store.db.exec('DROP TABLE purge_set');
       for (const part of cut.part === 'all' ? ['text', 'media'] : [cut.part]) {

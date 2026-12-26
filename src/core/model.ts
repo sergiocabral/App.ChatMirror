@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import type { Readable } from 'node:stream';
-export const providers = ['whatsapp', 'telegram'] as const;
+export const providers = ['whatsapp', 'telegram', 'email'] as const;
 export type Provider = (typeof providers)[number];
+export const providerNames: Record<Provider, string> = {
+  whatsapp: 'WhatsApp',
+  telegram: 'Telegram',
+  email: 'Email',
+};
+// An inbox is expected whole. Chats start with a month.
+export const initialDays: Record<Provider, number> = { whatsapp: 30, telegram: 30, email: 0 };
 export type Account = {
   id: string;
   provider: Provider;
@@ -80,6 +87,9 @@ export type Pair = {
   phone?: string;
   apiId?: number;
   apiHash?: string;
+  server?: string;
+  user?: string;
+  password?: string;
   ask: (prompt: string, secret?: boolean) => Promise<string>;
   show: (text: string) => void;
   qr?: (challenge: string) => void;
@@ -90,6 +100,10 @@ export type Hooks = {
   ready: (identity: string) => void;
   anchors: (chat?: string) => Message[];
   get: (chat: string, id: string) => Message | undefined;
+  // Email only. Compare the archive with every ID in the inbox and return the complete ones.
+  inbox: (ids: Set<string>) => Set<string>;
+  // Email only. Whether a local cleanup covers everything in an email, so there is no need to read it.
+  cleaned: (chat: string, at: number, files: boolean) => boolean;
   status: (status: string) => void;
   gap: (message: string) => void;
   stopped: (loggedOut: boolean, reason?: string) => void;

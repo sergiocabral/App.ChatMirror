@@ -1,6 +1,6 @@
 # App.ChatMirror
 
-Mirror multiple personal WhatsApp and Telegram accounts to local Markdown files and attachments. Browse, search, send and reply from the terminal, an authorized SSH client or the [optional web interface](./docs/web.md).
+Mirror multiple personal WhatsApp and Telegram accounts and [email inboxes](./docs/operations.md#email-inboxes) to local Markdown files and attachments. Browse and search everything, and send and reply on WhatsApp and Telegram, from the terminal, an authorized SSH client or the [optional web interface](./docs/web.md).
 
 ## Quick start
 
@@ -17,8 +17,9 @@ Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror
 
 - **WhatsApp** — Scan the QR code or enter your phone number to get a pairing code. [Baileys](https://github.com/WhiskeySockets/Baileys) is unofficial. WhatsApp may restrict your account.
 - **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal or in the local web interface. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
+- **Email** — Enter the IMAP server, user and password of the mailbox. Some providers need an app password. Only the inbox is read and nothing is marked as read. These accounts never send.
 
-The initial import requests **30 days** of available history by default. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
+The initial import requests **30 days** of available history by default, or the whole inbox for email. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
 Open an archived message to see its [reactions and observed history](./docs/operations.md#reactions). The terminal shows current reactions. JSON clients also receive the history. Existing archives work in place.
 
@@ -29,7 +30,7 @@ Run one instance at a time. `npm start` reconnects saved accounts and opens the 
 | Menu key      | Action                                                         |
 | ------------- | -------------------------------------------------------------- |
 | A / I / C / R | Add, connect, configure or remove an account                   |
-| M / S         | Read and send messages or manage synchronization               |
+| M / S         | Read and send messages, delete emails or manage sync           |
 | D / L         | Check disk space or preview and confirm local cleanup          |
 | W             | Show web status, enable or disable web access, change the port |
 | P / Q         | Manage remote access profiles or quit                          |
@@ -53,6 +54,7 @@ With the app running, open a second terminal in the project folder. Replace `per
 ./bin/chatmirror chats browse --account personal-wa --query Garden
 ./bin/chatmirror messages search --account personal-wa --text invoice
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 30d --part media
+./bin/chatmirror messages delete --account personal-mail --older-than 90d
 ```
 
 Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output is JSON.
@@ -61,12 +63,12 @@ Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output 
 | ------------- | -------------------------------------------------------------- |
 | `accounts`    | `list`, `add`, `reconnect`, `configure`, `rename`, `remove`    |
 | `chats`       | `list`, `browse`, `map` (owner), `consolidate` (offline owner) |
-| `messages`    | `list`, `search`, `send`, `reply`, `status`                    |
+| `messages`    | `list`, `search`, `send`, `reply`, `status`, `delete` (email)  |
 | `attachments` | `upload`, `download`                                           |
 | `sync`        | `pause`, `resume`, `history`                                   |
 | `web`         | `status`, `start [--port PORT]`, `stop` (local owner only)     |
 | `cleanup`     | `preview`, `confirm`                                           |
 
-Complete sign-in in the interactive menu or local web interface. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
+`messages delete` and `cleanup preview` only show what would be removed, with a confirmation for the actual removal. Complete sign-in in the interactive menu or local web interface. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
 
 [Storage and cleanup](./docs/operations.md) · [Implementation notes](./docs/progress.md) · [MIT License](./LICENSE)
