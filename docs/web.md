@@ -43,11 +43,13 @@ The listener binds to `127.0.0.1` only. The UI uses local assets, same-origin re
 4. Select the conversation header to see the full account and destination. Check both before sending. Use **Reply** or attach a file, then click **Send** or press Enter. Shift+Enter inserts a line break. Existing conversations send immediately. **New message** accepts an international number or Telegram username. Review the destination before confirming a first message.
 5. **Accepted by provider** is a send receipt. Delivery and reading are separate. If the connection breaks, use **Check status** and verify the provider before retrying. The tab remembers the pending request key in session storage. The interface never automatically repeats the send. Dismissing the warning clears that local safeguard.
 
+Email accounts have no composer. The trash button of an email shows its subject, files and size before moving it to the Trash of the server and deleting the local copy. [Email inboxes](./operations.md#email-inboxes) explains what is mirrored.
+
 Message details show previous text and observed reactions where available. Media previews are limited to common image, audio and video formats. Downloads use short-lived local URLs. Treat downloaded files as untrusted. Uploads are chunked and subject to storage and provider limits.
 
 ## Administration
 
-- Use **Add account** or **Manage → Connect account**. WhatsApp supports a QR code or phone pairing. Telegram uses the API ID, API hash, phone, login code and two-step password when prompted. Keep the dialog private. Finish or cancel a pairing before starting another. Challenges expire after five minutes. For a custom mirror location use the terminal wizard.
+- Use **Add account** or **Manage → Connect account**. WhatsApp supports a QR code or phone pairing. Telegram uses the API ID, API hash, phone, login code and two-step password when prompted. Email uses the IMAP server, user and password. Keep the dialog private. Finish or cancel a pairing before starting another. Challenges expire after five minutes. For a custom mirror location use the terminal wizard.
 - **Manage** lets you adjust quota, pause, resume, retry downloads, extend history and review alias changes. Extending history and resuming can retry failed transfers. Check the counts before continuing.
 - Preview cleanup by age, content and optional chat ID before confirming local deletion. Account removal requires typing the alias and choosing whether to retain the searchable archive or only files. Read the [storage and retention guide](./operations.md) before either action.
 - **Settings → Access profiles** controls account, conversation and operation scopes for remote clients. Review every grant. Revoking a profile leaves the corresponding SSH key in place. Configure SSH separately.

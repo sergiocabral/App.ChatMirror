@@ -9,6 +9,8 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { setProfile } from '../src/core/access.ts';
 import { initStorage } from '../src/core/disk.ts';
 import { WebServer } from '../src/web/server.ts';
+import { wait } from '../src/core/model.ts';
+import { ImapServer } from './imap-fixture.ts';
 import { fixture, reserve, unused } from './web-fixture.ts';
 
 async function panel(base: string) {
@@ -189,4 +191,34 @@ test('pairing uses one account at a time and rejects stale or reused challenges'
   assert.notEqual(second.nonce, step.nonce);
   await call('pair.answer', { ...job, nonce: second.nonce, value: 'second' });
   assert.equal((await call('pair.poll', job)).state, 'connected');
+});
+test('an inbox connects with its own login and only offers what email supports', async (t) => {
+  const { start, sessions } = await fixture(t);
+  const { call, post } = await panel(await start());
+  const mail = await new ImapServer().listen(t);
+  mail.deliver({ subject: 'Invoice' });
+  const connect = async (login: object) => {
+    const added = { account: 'mail', provider: 'email', days: 0 };
+    await call('accounts.add', added);
+    const job = await call('pair.begin', { account: 'mail', ...login });
+    for (;;) {
+      const step = await call('pair.poll', job);
+      if (step.state !== 'waiting') return step;
+      await wait(20);
+    }
+  };
+  const failed = await connect({ ...mail.login, password: 'wrong' });
+  assert.deepEqual(failed, { state: 'error', text: 'The server refused this user or password.' });
+  assert.deepEqual(await connect(mail.login), { state: 'connected' });
+  while (sessions.status(sessions.s.account('mail')).messages !== 1) await wait(20);
+  assert.equal(
+    (await post('messages.send', { account: 'mail', target: 'x', text: 'x', key: 'x' })).status,
+    400,
+  );
+  const args = { account: 'mail', chat: 'ana@example.com' };
+  const { confirmation, emails } = await call('messages.delete', args);
+  assert.equal(emails, 1);
+  assert.equal((await call('messages.delete', { ...args, confirmation })).deleted, 1);
+  assert.equal(mail.trash.length, 1);
+  assert.equal((await post('messages.delete', { ...args, account: 'studio' })).status, 400);
 });

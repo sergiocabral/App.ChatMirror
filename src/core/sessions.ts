@@ -13,13 +13,20 @@ import {
 } from './model.ts';
 import { privateDir, sessionDir } from './disk.ts';
 import { observe, canonical } from '../modules/addresses.ts';
+import { compare } from '../modules/inbox.ts';
 import { Mirror, record, type Row } from '../modules/mirror.ts';
 import type { Store } from './store.ts';
 
-const factory: Factory = async (a, d, h) =>
-  a.provider === 'telegram'
-    ? new (await import('../providers/telegram.ts')).Telegram(d, h)
-    : new (await import('../providers/whatsapp.ts')).WhatsApp(d, h, a.days === 0);
+const factory: Factory = async (a, d, h) => {
+  switch (a.provider) {
+    case 'telegram':
+      return new (await import('../providers/telegram.ts')).Telegram(d, h);
+    case 'email':
+      return new (await import('../providers/email.ts')).Email(d, h);
+    case 'whatsapp':
+      return new (await import('../providers/whatsapp.ts')).WhatsApp(d, h, a.days === 0);
+  }
+};
 
 class TemporaryDisconnect extends PublicError {}
 
@@ -204,7 +211,11 @@ export class Sessions {
       id: a.id,
       retained: files ? 'files' : 'offline',
       loggedOut,
-      notice: loggedOut ? undefined : 'Local credentials removed. Check the linked device in the provider.',
+      // An email login leaves nothing behind at the provider.
+      notice:
+        loggedOut || a.provider === 'email'
+          ? undefined
+          : 'Local credentials removed. Check the linked device in the provider.',
     };
   }
   async pause(a: Account) {
@@ -388,6 +399,9 @@ export class Sessions {
         const row = this.m.row(a, chat, id);
         return row ? record(row) : undefined;
       },
+      inbox: (ids) => (active() ? compare(this.m, a, ids) : ids),
+      cleaned: (chat, at, files) =>
+        active() && this.m.cut(a, chat, 'text', at) && (!files || this.m.cut(a, chat, 'media', at)),
       anchors: (chat) => {
         if (!active()) return [];
         const rows = chat

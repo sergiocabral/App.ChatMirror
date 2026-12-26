@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
+import { ImapServer } from './imap-fixture.ts';
 import { fixture } from './web-fixture.ts';
 
 test('local owner can browse, manage and send from the selected account, including on mobile', async (t) => {
@@ -188,4 +189,46 @@ test('account changes and local cleanup require a reviewed preview', async (t) =
     .getByText('Offline', { exact: true })
     .waitFor();
   assert.equal(store.usage('studio-two').messages, 58);
+});
+
+test('an inbox is added, read and cleaned without any way to send', async (t) => {
+  const { start } = await fixture(t);
+  const mail = await new ImapServer().listen(t);
+  const shop = { name: 'Example shop', from: 'shop@example.org' };
+  mail.deliver({ ...shop, subject: 'Invoice for January', at: Date.now() - 60000 });
+  mail.deliver({ ...shop, subject: 'Removed elsewhere' });
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1180, height: 760 } });
+  page.setDefaultTimeout(10000);
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+  const dialog = page.locator('dialog');
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
+  await page.goto(await start());
+  await click('Add account');
+  await dialog.getByLabel('Provider').selectOption('email');
+  assert.equal(await dialog.getByLabel('History in days').inputValue(), '0');
+  await dialog.getByLabel('Account alias').fill('receipts');
+  await click('Continue to pairing');
+  await dialog.getByLabel('IMAP server').fill(mail.address);
+  await dialog.getByLabel('User').fill(mail.user);
+  await dialog.getByLabel('Password').fill(mail.password);
+  await click('Connect');
+  await page.locator('.account').filter({ hasText: 'receipts' }).getByText('Open chats').click();
+  await page.locator('.contact').filter({ hasText: 'Example shop <shop@example.org>' }).click();
+  await page.getByText('Invoice for January').waitFor();
+  for (const name of ['New message', 'Send', 'Attach file', 'Reply'])
+    assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0);
+  mail.expunge(2);
+  await page.getByText('No longer in the inbox.').waitFor();
+  assert.ok(await page.getByText('Removed elsewhere').isVisible());
+  await page.locator('.bubble').first().getByRole('button', { name: 'Delete email' }).click();
+  await dialog.getByText('Subject: Invoice for January').waitFor();
+  assert.equal(mail.trash.length, 0);
+  await dialog.getByRole('button', { name: 'Delete email', exact: true }).click();
+  await page.getByText('Email deleted.').waitFor();
+  assert.equal(await page.getByText('Invoice for January').count(), 0);
+  assert.equal(mail.trash.length, 1);
+  assert.deepEqual(errors, []);
 });

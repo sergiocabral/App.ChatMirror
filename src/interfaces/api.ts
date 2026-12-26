@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { check, providers, PublicError, type Account } from '../core/model.ts';
+import { check, initialDays, providers, PublicError, type Account, type Provider } from '../core/model.ts';
 import { access, allowChat, allowedChats, permitted, type Right } from '../core/access.ts';
 import { renamePlan, rename } from '../modules/aliases.ts';
 import { Previews } from '../core/maintenance.ts';
 import { Sessions } from '../core/sessions.ts';
 import { Cleanup, cutoff } from '../modules/cleanup.ts';
 import { browseChats } from '../modules/browse.ts';
+import { deleteEmails } from '../modules/inbox.ts';
 import { canonical } from '../modules/addresses.ts';
 import type { WebServer } from '../web/server.ts';
 import { Messenger } from '../modules/messenger.ts';
@@ -23,6 +24,7 @@ const days = z
   .min(0)
   .max(100000)
   .describe('Number of initial days. 0 requests all available history.');
+const olderThan = str.describe('30d, 90d, 1y, Nd or YYYY-MM-DD in UTC');
 const quota = z
   .number()
   .int()
@@ -45,7 +47,9 @@ add('accounts.list', 'read', 'List accounts and synchronization status.', {});
 add('accounts.add', 'manage', 'Request setup. A human must finish login locally.', {
   account,
   provider: z.enum(providers),
-  days: days.default(30),
+  days: days
+    .optional()
+    .describe('Number of initial days. 0 requests everything. Default 30, or 0 for email.'),
   quota: quota.default(0),
 });
 add('accounts.reconnect', 'manage', 'Request human reconnection to the original account.', { account });
@@ -103,6 +107,18 @@ add('messages.reply', 'send', 'Reply to a message with text or a completed uploa
 });
 add('messages.status', 'send', 'Check a send request without retrying it.', { account, key });
 add(
+  'messages.delete',
+  'cleanup',
+  'Email accounts only. Preview emails by chat, message or age. Repeat with the confirmation within five minutes to move them to the server Trash and delete their local copies. Obtain human authorization first.',
+  {
+    account,
+    chat: chat.optional(),
+    message: message.optional(),
+    olderThan: olderThan.optional(),
+    confirmation: str.optional(),
+  },
+);
+add(
   'attachments.upload',
   'send',
   'Stage base64 chunks of up to 192 KiB. Include name and total byte size on the first call and upload ID and offset on subsequent calls.',
@@ -131,7 +147,7 @@ add(
   {
     account,
     chat: chat.optional(),
-    olderThan: str.describe('30d, 90d, 1y, Nd or YYYY-MM-DD in UTC'),
+    olderThan,
     part: z.enum(['text', 'media', 'all']),
   },
 );
@@ -230,7 +246,7 @@ export class Api {
     )
       allowChat(p, v.account, v.chat);
     if (op === 'accounts.add') {
-      store.add(v.account, v.provider, undefined, v.days, v.quota);
+      store.add(v.account, v.provider, undefined, v.days ?? initialDays[v.provider as Provider], v.quota);
       return { id: v.account, status: 'Local login required. Select Connect in the terminal.' };
     }
     const a = store.account(v.account);
@@ -328,6 +344,10 @@ export class Api {
         const receipt = this.messenger.receipt(owner, a, v.key);
         if (allowed) allowChat(p, a.id, receipt.chat);
         return receipt;
+      }
+      case 'messages.delete': {
+        const { account, ...selection } = v;
+        return deleteEmails(s.m, this.previews, owner, a, selection);
       }
       case 'attachments.upload':
         return this.messenger.files.append(owner, a, v.data, v.offset, v.upload, v.name, v.size);

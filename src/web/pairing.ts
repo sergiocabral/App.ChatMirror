@@ -20,6 +20,9 @@ const fields = z.strictObject({
     .string()
     .regex(/^[a-f0-9]{32}$/i)
     .optional(),
+  server: z.string().max(256).optional(),
+  user: z.string().max(256).optional(),
+  password: z.string().max(1024).optional(),
 });
 type Step = {
   state: 'waiting' | 'connected' | 'error' | 'question' | 'code' | 'qr';
@@ -38,7 +41,7 @@ type Pairing = {
 export class Pairings {
   private current?: Pairing;
   start(s: Sessions, input: unknown) {
-    const { account, phone, apiId, apiHash } = fields.parse(input);
+    const { account, ...login } = fields.parse(input);
     const a = s.s.account(account);
     check(
       !this.current || ['connected', 'error'].includes(this.current.step.state),
@@ -49,14 +52,15 @@ export class Pairings {
       'Wait for the connection or resume this account.',
     );
     if (a.provider === 'telegram')
-      check(apiId && apiHash && phone, 'Enter your Telegram API ID, API hash and phone number.');
+      check(
+        login.apiId && login.apiHash && login.phone,
+        'Enter your Telegram API ID, API hash and phone number.',
+      );
     const job: Pairing = { id: randomUUID(), step: { state: 'waiting' }, cancel: async () => {} };
     this.current = job;
     const active = () => this.current === job && !['connected', 'error'].includes(job.step.state);
     const pair: Pair = {
-      phone,
-      apiId,
-      apiHash,
+      ...login,
       qr: (content) => {
         if (!active()) return;
         const qr = new QRCode(-1, 1);

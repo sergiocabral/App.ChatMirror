@@ -178,6 +178,7 @@ export function administration({ refresh, stop, accounts }) {
       [
         ['whatsapp', 'WhatsApp'],
         ['telegram', 'Telegram'],
+        ['email', 'Email'],
       ],
       'whatsapp',
     );
@@ -186,10 +187,13 @@ export function administration({ refresh, stop, accounts }) {
       quota = input('number', '', 0);
     const info = muted('');
     provider.onchange = () => {
-      info.textContent =
-        provider.value === 'whatsapp'
-          ? 'This unofficial client may lead to account restrictions.'
-          : 'Use authorized content and your own Telegram API credentials.';
+      info.textContent = {
+        whatsapp: 'This unofficial client may lead to account restrictions.',
+        telegram: 'Use authorized content and your own Telegram API credentials.',
+        email: 'Mirrors the inbox over IMAP without marking anything as read. This account never sends.',
+      }[provider.value];
+      // An inbox is expected whole. Chats start with a month.
+      days.value = provider.value === 'email' ? 0 : 30;
     };
     provider.onchange();
     modal(
@@ -216,7 +220,34 @@ export function administration({ refresh, stop, accounts }) {
       ),
     );
   }
+  function login(a) {
+    const server = input('text', 'imap.example.com'),
+      user = input('text', 'Usually the full address'),
+      password = input('password');
+    modal(
+      'Connect Email',
+      stack(
+        muted(a.id),
+        field('IMAP server', server),
+        field('User', user),
+        field('Password', password),
+        muted('Some providers need an app password.'),
+        primary('Connect', async () => {
+          const data = {
+            account: a.id,
+            server: value(server, 'the server'),
+            user: value(user, 'the user'),
+            password: password.value,
+          };
+          password.value = '';
+          const { id } = await call('pair.begin', data);
+          watchPair(a, id);
+        }),
+      ),
+    );
+  }
   function pair(a) {
+    if (a.provider === 'email') return login(a);
     const phone = input('tel', '+country and number');
     const id = input('number'),
       hash = input('password');

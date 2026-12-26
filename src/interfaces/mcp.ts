@@ -6,7 +6,7 @@ import { safeError } from '../core/model.ts';
 import { rpc } from './ipc.ts';
 
 export async function mcp(profile: string) {
-  const server = new McpServer({ name: 'chatmirror', version: '1.3.0' });
+  const server = new McpServer({ name: 'chatmirror', version: '1.4.0' });
   const invoke = rpc(profile);
   const rights = access(profile).permissions;
   for (const [method, action] of Object.entries(actions)) {
@@ -21,7 +21,12 @@ export async function mcp(profile: string) {
             ['read', 'download'].includes(action.right) ||
             method.endsWith('.preview') ||
             method === 'chats.map',
-          destructiveHint: ['cleanup.confirm', 'accounts.remove', 'accounts.rename'].includes(method),
+          destructiveHint: [
+            'cleanup.confirm',
+            'messages.delete',
+            'accounts.remove',
+            'accounts.rename',
+          ].includes(method),
           openWorldHint: true,
         },
       },

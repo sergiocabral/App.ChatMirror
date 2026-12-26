@@ -8,9 +8,12 @@ import {
   clean,
   GiB,
   dayMs,
+  initialDays,
+  providers,
   safeError,
   type Account,
   type Pair,
+  type Provider,
   type RecordData,
 } from '../core/model.ts';
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
@@ -28,6 +31,12 @@ const list = (s: string) =>
     .split(',')
     .map((x) => x.trim())
     .filter(Boolean);
+
+const notices: Record<Provider, string> = {
+  whatsapp: 'Unofficial client. WhatsApp may restrict or ban accounts.',
+  telegram: 'Use only authorized content. Check Telegram API terms before enabling agent access.',
+  email: 'Mirrors the inbox over IMAP without marking anything as read. This account never sends.',
+};
 
 export async function menu(api: Api) {
   const s = api.sessions,
@@ -87,13 +96,20 @@ export async function menu(api: Api) {
         'Invalid Telegram API credentials.',
       );
       opts.phone = await ask('Phone (+country code): ', true);
+    } else if (a.provider === 'email') {
+      console.log(
+        wrap('Use the IMAP server and login of this mailbox. Some providers need an app password.'),
+      );
+      opts.server = await ask('IMAP server, e.g. imap.example.com: ');
+      opts.user = await ask('User, usually the full address: ');
+      opts.password = await ask('Password: ', true);
     } else {
       console.log('On your phone, open WhatsApp > Linked devices > Link a device.');
       console.log('Using one phone? Choose Link with phone number instead and enter the code shown here.');
       opts.phone = await ask('Phone (+country code) for pairing code, or Enter for QR: ', true);
     }
     if (opts.phone) check(/^\+[1-9]\d{6,14}$/.test(opts.phone), 'Enter an international phone number.');
-    console.log('Connecting. Finish authentication in your mobile app.');
+    console.log('Connecting.' + (a.provider === 'email' ? '' : ' Finish authentication in your mobile app.'));
     await s.connect(a, opts);
     console.log('Connected. History synchronization runs in the background.');
   }
@@ -115,17 +131,16 @@ export async function menu(api: Api) {
     }
   }
   async function add() {
-    const choice = await ask('[1] WhatsApp  [2] Telegram  [Enter] Cancel: ');
+    const choice = await ask('[1] WhatsApp  [2] Telegram  [3] Email  [Enter] Cancel: ');
     if (!choice) return;
-    check(['1', '2'].includes(choice), 'Select 1 or 2.');
-    const provider = choice === '1' ? 'whatsapp' : 'telegram';
-    if (provider === 'whatsapp') console.log('Unofficial client. WhatsApp may restrict or ban accounts.');
-    else console.log('Use only authorized content. Check Telegram API terms before enabling agent access.');
+    const provider = providers[Number(choice) - 1];
+    check(provider, 'Select 1, 2 or 3.');
+    console.log(wrap(notices[provider]));
     const alias = await newAlias();
     if (!alias) return;
     const suggested = store.suggested(alias, provider);
     const root = await ask('Mirror directory [' + clean(suggested) + ']: ');
-    const days = await num('Initial history in days (0 = all available)', 30);
+    const days = await num('Initial history in days (0 = all available)', initialDays[provider]);
     const quota = await num('Mirror quota in MiB (0 = no account limit)', 0);
     const a = store.add(alias, provider, root ? expand(root) : undefined, days, quota * 1024 ** 2);
     try {
@@ -206,11 +221,26 @@ export async function menu(api: Api) {
       if (rows.length < limit || !(await yes('More results?'))) break;
     }
   }
+  async function discard(a: Account) {
+    const chat = (await ask('Chat ID, the address of a sender (Enter for all): ')) || undefined;
+    const message = chat && ((await ask('Message ID (Enter for all): ')) || undefined);
+    const olderThan = message
+      ? undefined
+      : (await ask('Older than 30d, 90d, 1y, Nd or UTC date YYYY-MM-DD (Enter for any date): ')) || undefined;
+    const args = { account: a.id, chat, message, olderThan };
+    const plan = (await call('messages.delete', args)) as { confirmation: string | null };
+    show(plan);
+    if (!plan.confirmation) return;
+    console.log(wrap('Moves these emails to the Trash of the server and deletes the local copies.'));
+    if ((await ask('Type ' + a.id + ' to confirm: ')) === a.id)
+      show(await call('messages.delete', { ...args, confirmation: plan.confirmation }));
+  }
   async function compose() {
     const a = await account();
-    const mode = (
-      await ask('[L] Recent chats  [V] View by ID\n[F] Find text  [S] Send  [R] Reply: ')
-    ).toLowerCase();
+    const email = a.provider === 'email';
+    const actions = email ? '[D] Delete: ' : '[S] Send  [R] Reply: ';
+    const mode = (await ask('[L] Recent chats  [V] View by ID\n[F] Find text  ' + actions)).toLowerCase();
+    if (email && mode === 'd') return discard(a);
     const data = { account: a.id };
     if (mode === 'l')
       return conversations(
@@ -224,7 +254,7 @@ export async function menu(api: Api) {
         },
       );
     if (mode === 'f') return browse('messages.search', { ...data, text: await ask('Search: ') });
-    if (!['v', 's', 'r'].includes(mode)) return;
+    if (!(email ? ['v'] : ['v', 's', 'r']).includes(mode)) return;
     const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
     if (mode === 'v') return browse('messages.list', { ...data, chat });
     const target = chat ? undefined : await ask('New recipient (+number or @username): ');

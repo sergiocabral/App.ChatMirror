@@ -1,7 +1,7 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, PublicError, type Account, type Provider, validId } from './model.ts';
+import { check, providerNames, PublicError, type Account, type Provider, validId } from './model.ts';
 import { home, initStorage } from './disk.ts';
 import { recover } from './maintenance.ts';
 
@@ -74,12 +74,12 @@ export class Store {
         'Alias ' +
           other.id +
           ' already belongs to ' +
-          (other.provider === 'whatsapp' ? 'WhatsApp' : 'Telegram') +
+          providerNames[other.provider] +
           '. Choose a different alias for a new account. Use Connect only for the existing one.',
       );
   }
   suggested(id: string, provider: Provider) {
-    return path.resolve(this.settings.mirror, provider === 'whatsapp' ? 'WhatsApp' : 'Telegram', id);
+    return path.resolve(this.settings.mirror, providerNames[provider], id);
   }
   add(id: string, provider: Provider, root: string | undefined, days: number, quota: number) {
     this.validateAlias(id);

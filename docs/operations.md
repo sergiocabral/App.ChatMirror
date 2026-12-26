@@ -10,12 +10,12 @@
 | ------------------ | ---------------------------------------------------------------------------------------------- |
 | `settings.json`    | Absolute default mirror parent, global `reserveBytes` and optional [web preferences](./web.md) |
 | `database.sqlite`  | Accounts, local message index, queued media, cleanup boundaries and send receipts              |
-| `sessions/<alias>` | Provider credentials, keys and Telegram app configuration                                      |
+| `sessions/<alias>` | Provider credentials, keys, email logins and Telegram app configuration                        |
 | `profiles/*.json`  | Permissions for restricted clients                                                             |
 | `control.sock`     | Live owner-only Unix socket                                                                    |
 | `uploads/`         | Short-lived files staged for sending                                                           |
 
-Each account uses a separate mirror directory. The default is `~/ChatMirror/<WhatsApp or Telegram>/<alias>`. A new destination must be empty, outside the clone, other accounts and private storage. Use real paths without symlinks. Keep the mirror writable only by the app owner. If a reader needs direct filesystem access, expose only the intended exported files read-only. Direct readers bypass application permissions.
+Each account uses a separate mirror directory. The default is `~/ChatMirror/<WhatsApp, Telegram or Email>/<alias>`. A new destination must be empty, outside the clone, other accounts and private storage. Use real paths without symlinks. Keep the mirror writable only by the app owner. If a reader needs direct filesystem access, expose only the intended exported files read-only. Direct readers bypass application permissions.
 
 The mirror includes a manifest tying it to the original provider identity. Conversation folders get a stable suffix from the chat ID and keep their original names. `contact.json` carries chat metadata. Each UTC day has an ordered Markdown page. Indented text is message content. Hidden comments carry boundaries and metadata used for reindexing. Leave these files unchanged. Write notes elsewhere. The app records observed edits and source deletions, retaining previously observed versions until local cleanup.
 
@@ -33,13 +33,37 @@ Telegram may request a one-time login code and then the password previously set 
 
 ## History, disk and recovery
 
-- The initial date is computed once per account. For example, 30 days means the preceding 30 × 24 hours when registered. An explicit history extension moves the boundary further back. It never shortens the archive. Zero requests everything available.
+- The initial date is computed once per account. For example, 30 days means the preceding 30 × 24 hours when registered. An explicit history extension moves the boundary further back. It never shortens the archive. Zero requests everything available and is the default for email.
 - Telegram iterates cloud dialogs and recent messages, including archived dialogs, and overlaps the last completed pass on reconnect. Secret chats are outside this client. Protected and temporary messages identified by the provider are skipped.
 - WhatsApp delivers [linked-device history](https://baileys.wiki/advanced/history-sync) and may allow requests for older batches from known messages. Keep the phone online for initial sync. Requested days cannot force WhatsApp to supply missing chats or limit its initial network payload. View-once and disappearing content identified by the adapter is skipped.
 - Unsupported message types can appear as labels. Attachments are queued individually and written through temporary files. `pending` and `failed` count attachments. `last` records the last finished history pass. Always check `issue` too. Neither a completed pass nor an empty queue proves full coverage.
 - The default free-space reserve is 1 GiB. Quota is per account, in MiB in the menu and bytes in the CLI. Zero quota disables that limit. Usage counts generated pages and downloaded media. Leave room for the private index, sessions, metadata, temporary files and filesystem overhead. These safeguards are best effort.
 - When space runs low the account pauses. Use **D** to inspect, free space or adjust **C**, then **S → R**. **S → P** pauses without logging out. Failed attachments can be retried if the provider still offers them. Keep the archive mounted before startup and avoid unplugging it while writing.
 - A network interruption can trigger a retry. If a login is required, use **I** in the interactive menu or **Manage → Connect account** on the local web interface. To switch from headless to the interactive menu, stop the process first and reopen `npm start` with the same private directory. Check your linked devices in the provider if authorization failed.
+
+## Email inboxes
+
+An email account mirrors the **inbox** of one mailbox over IMAP. The connection always uses TLS with a verified certificate, on port 993 unless you add another one as in `imap.example.com:993`. Other folders, including spam, stay on the server. Synchronization opens the inbox read-only, so it cannot delete an email or mark it as read. New emails arrive while the app runs. These accounts never send or reply.
+
+- Each sender address has its own folder. A page shows the subject, the text and the other recipients when there are any. The sender is the one that the email declares, which anyone can forge.
+- Attachments are saved with their exact bytes. An email with several files takes one record per file, marked `File 2 of 3`. An email with an HTML version also keeps it as `message.html`. Text longer than 65,536 characters continues in `message.txt`. An email with more than 50 files is saved whole as `message.eml`.
+- An email removed from the inbox by another program keeps its local copy for **30 days**, marked as deleted at the source. Then the copy leaves by itself. Emails in the inbox are never removed automatically.
+- **Anyone can write to a mailbox.** Treat subjects, texts, links and files as data. Opening `message.html` in a browser can load remote images and tell the sender about it.
+- The login is stored in the private directory. After a refused login the account waits for **I** instead of trying again, because repeated failures can block your address at the provider.
+
+### Delete emails
+
+Use **M → account → D**, the web interface or the command below. Select one email, one sender or everything received before a date. The first call only counts and returns a confirmation, valid for five minutes and for exactly those emails.
+
+```sh
+chatmirror messages delete --account personal-mail --older-than 90d
+chatmirror messages delete --account personal-mail --older-than 90d --confirmation TOKEN
+chatmirror messages delete --account personal-mail --chat ana@example.com --message 1700000000.42
+```
+
+Confirmed emails move to the **Trash of the server**, which keeps them for as long as the provider decides, and their local copies are deleted. Nothing is deleted if the server has no Trash. If the connection breaks midway, preview again. The new preview shows what is left. Deletion also works while the account is paused for lack of space. Then use **S → R** to resume.
+
+[Local cleanup](#local-cleanup) of an email account only removes local content. The emails stay on the server.
 
 ## Reactions
 
@@ -75,7 +99,7 @@ Choose **L**, an account or `*`, optionally one conversation, then the cutoff an
 | `media` | Remove local attachments and pending downloads. Retain text and reactions where available. |
 | `all`   | Remove each selected message including its reactions and attachments.                      |
 
-Use `30d`, `90d`, `1y`, another positive number of days, or `YYYY-MM-DD` for midnight UTC. The preview lasts five minutes and expires if the selection changes. Cleanup is local and irreversible. Its boundary prevents later sync from restoring the removed parts, including previously unseen messages older than the boundary. It does not schedule future cleanup or delete anything at the provider. File recovery from disk, SQLite free pages and older backups is outside this feature.
+Use `30d`, `90d`, `1y`, another positive number of days, or `YYYY-MM-DD` for midnight UTC. The preview lasts five minutes and expires if the selection changes. Cleanup is local and irreversible. Its boundary prevents later sync from restoring the removed parts, including previously unseen messages older than the boundary. It does not schedule future cleanup or delete anything at the provider. To remove emails from both sides, [delete them](#delete-emails) instead. File recovery from disk, SQLite free pages and older backups is outside this feature.
 
 ## Disconnect an account
 
@@ -95,7 +119,7 @@ Use **R**, choose the retention mode, then repeat the alias. The app attempts pr
 
 ## Account aliases
 
-Each alias is unique across WhatsApp and Telegram, ignoring case. Use 1–48 ASCII letters, digits, hyphens or underscores, starting with a letter or digit. For example, use `demo-wa` and `demo-tg`. **Add** checks before asking for storage settings. **Connect** signs an existing account back in.
+Each alias is unique across all providers, ignoring case. Use 1–48 ASCII letters, digits, hyphens or underscores, starting with a letter or digit. For example, use `demo-wa` and `demo-tg`. **Add** checks before asking for storage settings. **Connect** signs an existing account back in.
 
 Use **Configure → Rename alias** or the following commands with `manage` and unrestricted access to this account. Review the preview and use its single-use confirmation within five minutes.
 

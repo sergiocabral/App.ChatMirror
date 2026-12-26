@@ -28,7 +28,9 @@ function avatar(label, kind) {
   const face = el(
     'span',
     'avatar',
-    kind === 'Direct' ? label.trim().slice(0, 1).toUpperCase() : icon(kind === 'Group' ? 'group' : 'chat'),
+    ['Direct', 'Email'].includes(kind)
+      ? label.trim().slice(0, 1).toUpperCase()
+      : icon(kind === 'Group' ? 'group' : 'chat'),
   );
   face.classList.add('tint' + (label.codePointAt(0) % 5 || 0));
   return face;
@@ -101,12 +103,15 @@ function history(m) {
   }
   modal('Message details', content);
 }
-function messageNode(account, m, reply, jump) {
+function messageNode(account, m, reply, jump, remove) {
   const bubble = el('article', 'bubble' + (m.mine ? ' mine' : ''));
   if (!m.mine) bubble.append(el('strong', 'sender', m.from));
   if (m.replyTo) bubble.append(button('View original message', () => jump(m.replyTo), 'quote', 'reply'));
+  // The copy of an email stays readable until it expires.
+  const hidden = m.deleted && !remove;
   if (m.text || m.deleted || m.trimmed)
-    bubble.append(el('p', 'copy', m.deleted ? 'Message deleted' : m.trimmed ? 'Text removed' : m.text));
+    bubble.append(el('p', 'copy', hidden ? 'Message deleted' : m.trimmed ? 'Text removed' : m.text));
+  if (m.deleted && remove) bubble.append(muted('No longer in the inbox. This copy leaves after 30 days.'));
   if (m.media) bubble.append(media(account, m));
   const foot = row();
   if (m.reactions?.length)
@@ -118,7 +123,8 @@ function messageNode(account, m, reply, jump) {
   const time = el('time', '', m.edited ? 'Edited · ' : '', stamp(m.at));
   time.title = when(m.at);
   foot.append(space(), time);
-  if (!m.deleted) foot.append(tool('Reply', 'reply', () => reply(m)));
+  if (remove) foot.append(tool('Delete email', 'trash', () => remove(m)));
+  else if (!m.deleted) foot.append(tool('Reply', 'reply', () => reply(m)));
   foot.classList.add('bubble-foot');
   bubble.append(foot);
   return bubble;
@@ -146,7 +152,8 @@ async function uploadFile(account, file) {
 }
 
 export function conversation({ account, accounts, main, open, home, manage }) {
-  const id = account.id;
+  const id = account.id,
+    receiveOnly = account.provider === 'email';
   let current = account,
     chat,
     dead = false,
@@ -176,7 +183,8 @@ export function conversation({ account, accounts, main, open, home, manage }) {
     }
     open(selector.value);
   };
-  const search = input('search', 'Search name or phone');
+  const names = receiveOnly ? 'Search name or address' : 'Search name or phone';
+  const search = input('search', names);
   search.setAttribute('aria-label', 'Search');
   const list = el('div', 'chat-list'),
     tabs = el('div', 'tabs'),
@@ -201,7 +209,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
           () => {
             filter = k;
             search.value = '';
-            search.placeholder = k === 'messages' ? 'Search all messages' : 'Search name or phone';
+            search.placeholder = k === 'messages' ? 'Search all messages' : names;
             tabsView();
             return loadList(true);
           },
@@ -235,7 +243,11 @@ export function conversation({ account, accounts, main, open, home, manage }) {
   }
   side.append(
     header,
-    row(el('h2', '', 'Chats'), space(), tool('New message', 'edit', newChat, 'soft')),
+    row(
+      el('h2', '', receiveOnly ? 'Senders' : 'Chats'),
+      space(),
+      !receiveOnly && tool('New message', 'edit', newChat, 'soft'),
+    ),
     box,
     tabs,
     list,
@@ -247,8 +259,8 @@ export function conversation({ account, accounts, main, open, home, manage }) {
       'welcome',
       icon('chat'),
       el('h2', '', 'Select a conversation'),
-      muted('Browse your archive or start a new message.'),
-      button('New message', newChat, 'primary', 'edit'),
+      muted(receiveOnly ? 'Browse the emails of this inbox.' : 'Browse your archive or start a new message.'),
+      !receiveOnly && button('New message', newChat, 'primary', 'edit'),
     ),
   );
   main.replaceChildren(side, right);
@@ -496,7 +508,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
       statusArea,
     );
     head.classList.add('thread-head');
-    right.replaceChildren(head, feed, pill, form);
+    right.replaceChildren(head, feed, pill, receiveOnly ? '' : form);
     controls();
     if (unresolved) showReceipt('There is an unconfirmed send on this account.', true);
     if (item.target) {
@@ -507,6 +519,35 @@ export function conversation({ account, accounts, main, open, home, manage }) {
     if (focus) await jump(focus);
     else await loadPage(true);
     await loadList();
+  }
+  async function removeEmail(m) {
+    const args = { account: id, chat: m.chat.id, message: m.id };
+    const v = await call('messages.delete', args);
+    if (!v.confirmation) throw Error('This email is no longer in the archive.');
+    confirmAction(
+      'Delete this email?',
+      stack(
+        hint(
+          v.alreadyRemoved
+            ? 'It is no longer in the inbox. Deletes the local copy.'
+            : 'Moves it to the Trash of the server and deletes the local copy.',
+        ),
+        el('p', 'copy', m.text.split('\n', 1)[0]),
+        muted(v.attachments + ' files · ' + bytes(v.bytes)),
+      ),
+      'Delete email',
+      async () => {
+        const { deleted, alreadyRemoved } = await call('messages.delete', {
+          ...args,
+          confirmation: v.confirmation,
+        });
+        if (!deleted && !alreadyRemoved) throw Error('The server kept this email. Nothing was deleted.');
+        closeDialog();
+        toast(deleted ? 'Email deleted.' : 'Local copy deleted.');
+        await loadPage(true);
+        await loadList();
+      },
+    );
   }
   async function jump(message) {
     const selected = chat;
@@ -550,7 +591,8 @@ export function conversation({ account, accounts, main, open, home, manage }) {
       fragment.append(button('Load older messages', () => loadPage(false, undefined, true), 'more'));
     let previous = '',
       match;
-    for (const m of messages.slice().reverse()) {
+    // Oldest first. The files of one email share its time and keep the order of their IDs.
+    for (const m of messages.toSorted((a, b) => a.at - b.at)) {
       const date = day(m.at);
       if (previous !== date) fragment.append(el('div', 'day', date));
       previous = date;
@@ -563,6 +605,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
           text.focus();
         },
         jump,
+        receiveOnly && removeEmail,
       );
       if (m.id === focus) {
         match = item;
@@ -623,7 +666,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
         ? {
             id: r.chat.id,
             label: r.chat.name || r.chat.phone || r.chat.id,
-            kind: r.chat.kind?.includes('group') ? 'Group' : 'Direct',
+            kind: receiveOnly ? 'Email' : r.chat.kind?.includes('group') ? 'Group' : 'Direct',
           }
         : r;
       const time = byText ? r.at : r.last;

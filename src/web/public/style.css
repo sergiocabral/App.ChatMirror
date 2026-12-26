@@ -423,6 +423,14 @@ nav [aria-current='page']::after {
   color: #66c5ff;
   background: #163b58;
 }
+.provider.email {
+  background: #fdeedd;
+  color: #a8550a;
+}
+[data-theme='dark'] .provider.email {
+  color: #ffb870;
+  background: #4a2f14;
+}
 .provider-name {
   font-size: 0.82rem;
   font-weight: 600;

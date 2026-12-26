@@ -59,6 +59,7 @@ export class Messenger {
     };
   }
   async send(owner: string, a: Account, args: Send) {
+    check(a.provider !== 'email', 'Email accounts only receive.');
     const { chat, target, message, text = '', upload, key } = args;
     check(!!chat !== !!target, 'Choose exactly one chat or new target.');
     check(text.trim() || upload, 'Provide text or an attachment.');
