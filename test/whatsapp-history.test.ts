@@ -608,13 +608,16 @@ test('a file that the phone ignored before waits while others have their turns',
 });
 test('the file that a person asks for goes first', async (t) => {
   const others = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
-  const { server, sessions, account, start, media, expired } = await expiredFiles(t, [...others, 'wanted']);
+  const { server, sessions, account, start, media, expired, attempt } = await expiredFiles(t, [
+    ...others,
+    'wanted',
+  ]);
   server.file = async (wanted) => {
     expired.delete(wanted.key.id!);
     return wanted;
   };
   start();
-  await until(() => server.askedFiles.length === 1);
+  await until(() => others.slice(1).every(attempt), 'a turn for each of the others');
   assert.equal(sessions.refetch(account(), chat, 'wanted'), 1);
   await until(() => media('wanted').file, 'the file that the person wants');
   // The next one in the line may already be on its way.

@@ -127,7 +127,8 @@ test('local owner can browse, manage and send from the selected account, includi
   await click('Message details');
   await dialog.getByText('Reaction history').waitFor();
   await click('Close');
-  await click('Load older messages');
+  // A real click scrolls to the button first, and there the page may already load them by itself.
+  await page.getByRole('button', { name: 'Load older messages' }).dispatchEvent('click');
   await bubbles.nth(54).waitFor();
   await bubbles.last().getByRole('button', { name: 'Reply' }).click();
   await box.fill('line one');
