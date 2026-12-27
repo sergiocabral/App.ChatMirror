@@ -372,6 +372,7 @@ export class Sessions {
         chat,
         message,
       ));
+    else if (chat) this.clients.get(a.id)?.client?.askAgain?.();
     this.wake(a.id);
     return changes;
   }

@@ -145,6 +145,8 @@ export interface Client {
   send(data: Outgoing): Promise<Sent>;
   // Also with the tries so far, or -1 for a file that a person asked for. The fewer, the sooner it goes.
   download(m: Message, tries?: number): Promise<Readable | AsyncIterable<Uint8Array>>;
+  // A person wants the files that were given up.
+  askAgain?(): void;
   close(logout: boolean): Promise<void>;
 }
 export type Factory = (account: Account, dir: string, hooks: Hooks) => Promise<Client>;

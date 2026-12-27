@@ -461,6 +461,10 @@ test('the phone sends each file once, and its late answer still counts', async (
   Object.assign(clients[0], { locked: 10 });
   await new Promise((resolve) => setTimeout(resolve, 700));
   await look();
+  assert.deepEqual(server.askedFiles.toSorted(), files.toSorted());
+  // It may need hours. Then it is asked once more, and any answer counts.
+  for (const one of clients[0]['expired'].values()) one.asked -= 3600 * clients[0].second;
+  await look();
   assert.deepEqual(
     slow.map((id) => media(id).error),
     ['waiting for the phone', 'waiting for the phone'],
@@ -470,6 +474,7 @@ test('the phone sends each file once, and its late answer still counts', async (
     await look();
     return media('slow').file && media('denied').error === 'no longer on the phone';
   }, 'the late answers');
+  assert.equal(server.askedFiles.length, files.length + slow.length);
   assert.equal(
     fs.readFileSync(path.join(sessions.m.dir(account(), chat), media('slow').file!), 'utf8'),
     'File slow',
@@ -477,7 +482,6 @@ test('the phone sends each file once, and its late answer still counts', async (
   // WhatsApp refuses this one even after the phone sent it, so it would send it in vain each time.
   assert.equal(media('useless').error, 'unavailable (403)');
   assert.equal(attempt('useless'), undefined);
-  assert.deepEqual(server.askedFiles.toSorted(), files.toSorted());
 });
 test('a phone whose copies open nowhere else is not asked for all of them', async (t) => {
   const files = Array.from({ length: 13 }, (_, n) => 'file' + n);
@@ -501,38 +505,52 @@ test('a phone whose copies open nowhere else is not asked for all of them', asyn
   assert.deepEqual(server.askedFiles.toSorted(), [...files.slice(0, 10), 'file11'].toSorted());
   for (const id of files) assert.equal(media(id).error, 'too old, it may still open on the phone');
   assert.deepEqual([clients[0]['expired'].size, clients[0]['phoneFree']], [0, 0]);
-  // Nothing asks again by itself, but a person may find out that they open now.
+  // Nothing asks again by itself, but a person may find out that they open now, for one file or for the chat.
   assert.equal(sessions.refetch(account()), 0);
   for (const id of files) expired.add(id);
   locks = false;
   server.askedFiles = [];
   assert.equal(sessions.refetch(account(), chat, 'file12'), 1);
   await until(() => media('file12').file, 'the file that the person wants');
+  assert.equal(clients[0]['locked'], 0);
+  Object.assign(clients[0], { locked: 10 });
   assert.equal(sessions.refetch(account(), chat), files.length - 1);
   await until(() => files.every((id) => media(id).file), 'the other files of the chat');
   assert.deepEqual(server.askedFiles.toSorted(), files.toSorted());
 });
-test('a new file that WhatsApp refuses for a moment is only late', async (t) => {
-  const { server, store, sessions, clients, stanza, start, media, attempt } = await expiredFiles(t, []);
-  // Not even now, when it leaves the phone alone.
+test('a file that WhatsApp refuses too early is only late', async (t) => {
+  const { server, store, sessions, account, clients, stanza, start, media, attempt } = await expiredFiles(
+    t,
+    [],
+  );
+  // The phone is left alone now, and these do not need it.
   Object.assign(clients[0], { locked: 10 });
-  const refused = [403, 404, 410];
-  let works = false;
-  server.serveFile = (id) => (works ? undefined : new Response('', { status: Number(id) }));
-  for (const status of refused) {
-    const file = await server.upload(String(status), Buffer.from('File ' + status), 'video');
-    server.live(
-      await stanza(ana, String(status), { videoMessage: { ...file, mimetype: 'video/mp4' } }, now()),
-    );
+  // An address works longer than the file is sure to be there.
+  const days = { '403': 25, '404': 10, '410': 10, new: 0 };
+  const files = Object.keys(days);
+  const refused = new Set(files);
+  server.serveFile = (id) => (refused.has(id) ? new Response('', { status: Number(id) || 403 }) : undefined);
+  for (const [id, age] of Object.entries(days)) {
+    const file = await server.upload(id, Buffer.from('File ' + id), 'video');
+    const message = { videoMessage: { ...file, mimetype: 'video/mp4' } };
+    server.live(await stanza(ana, id, message, now() - age * 86400));
   }
   start();
-  await until(() => refused.every((id) => attempt(String(id))?.tries === 1), 'a try of each file');
-  for (const id of refused) assert.equal(media(String(id)).error, `unavailable (${id})`);
-  works = true;
+  await until(() => files.every((id) => attempt(id)?.tries === 1), 'a try of each file');
+  for (const id of files) assert.equal(media(id).error, `unavailable (${Number(id) || 403})`);
+  assert.deepEqual(server.askedFiles, []);
+  // Only a person's request goes to the phone.
+  server.file = async (wanted) => {
+    refused.delete(wanted.key.id!);
+    return wanted;
+  };
+  assert.equal(sessions.refetch(account(), chat, '410'), 1);
+  await until(() => media('410').file, 'the file that the person wants');
+  refused.clear();
   store.run('UPDATE attempts SET after=0');
   sessions.wake('demo');
-  await until(() => refused.every((id) => media(String(id)).file), 'all of them');
-  assert.deepEqual(server.askedFiles, []);
+  await until(() => files.every((id) => media(id).file), 'all of them');
+  assert.deepEqual(server.askedFiles, ['410']);
 });
 test('a failure of another kind does not go to the phone, and no failure of a moment gives a file up', async (t) => {
   const files = ['busy', 'damaged', 'cut', 'short'];

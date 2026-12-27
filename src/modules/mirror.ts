@@ -200,7 +200,7 @@ export class Mirror {
     if (old && !revealed) {
       // Whoever writes chooses the ID, but not the time.
       const sameTime = v.at === old.at,
-        same = sameTime || (v.mine === old.mine && v.senderId === old.senderId);
+        same = sameTime || (v.mine === old.mine && (v.mine || v.senderId === old.senderId));
       // Earlier versions missed the author of some messages.
       const signs = sameTime && !!v.senderId && !old.senderId;
       if (signs) {

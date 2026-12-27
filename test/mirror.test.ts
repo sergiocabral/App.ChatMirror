@@ -8,7 +8,16 @@ import { filePath, free } from '../src/core/disk.ts';
 import { Store } from '../src/core/store.ts';
 import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { Cleanup, cutoff } from '../src/modules/cleanup.ts';
-import { dayMs, Gone, isoDay, Later, NoAnswer, PublicError, type Client } from '../src/core/model.ts';
+import {
+  dayMs,
+  Gone,
+  isoDay,
+  Later,
+  NoAnswer,
+  PublicError,
+  type Client,
+  type Message,
+} from '../src/core/model.ts';
 function setup(t: test.TestContext) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-'));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
@@ -355,7 +364,7 @@ test('a message that gets its author asks for its file again, and another one ca
   m.ingest(a, { ...signed, id: 'gone', pointer: 'newer' }, true);
   assert.equal(store.usage(a.id).pending, 0);
   const file = { ...signed, id: 'old', media: { name: 'b.jpg', mime: 'image/jpeg' } };
-  const again = (more: { at?: number; pointer: string }, download: string) => {
+  const again = (more: Partial<Message>, download: string) => {
     store.run("UPDATE messages SET download=? WHERE id='old'", download);
     m.ingest(a, { ...file, ...more }, true);
     return [store.usage(a.id).pending, m.message(a, chat.id, 'old').pointer];
@@ -363,8 +372,11 @@ test('a message that gets its author asks for its file again, and another one ca
   m.ingest(a, file);
   assert.deepEqual(again({ pointer: 'signed' }, 'gone'), [0, 'signed']);
   assert.deepEqual(again({ pointer: 'newer' }, 'gone'), [1, 'newer']);
-  // The phone and WhatsApp may disagree about the second of a message.
+  // The phone and WhatsApp may disagree about the second of a message, and about how to name its author.
   assert.deepEqual(again({ pointer: 'newest', at: file.at + 1000 }, 'failed'), [1, 'newest']);
+  store.run("UPDATE messages SET data=json_set(data,'$.mine',json('true'))");
+  const own = { pointer: 'own', at: file.at + 1000, mine: true, senderId: 'me' };
+  assert.deepEqual(again(own, 'failed'), [1, 'own']);
 });
 
 test('a backup made of links keeps its content and does not stop the pages', async (t) => {

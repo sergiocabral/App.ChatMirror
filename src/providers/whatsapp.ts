@@ -785,6 +785,9 @@ export class WhatsApp implements Client {
       throw new NoAnswer('the phone did not answer', waiting);
     }
   }
+  askAgain() {
+    this.locked = 0;
+  }
   async download(m: Message, tries = 0) {
     const saved = m.pointer && proto.WebMessageInfo.decode(Buffer.from(m.pointer, 'base64'));
     if (!saved || !saved.key) throw new Gone('unavailable');
@@ -795,13 +798,13 @@ export class WhatsApp implements Client {
       try {
         return await stream(raw);
       } catch (error) {
-        // It still has everything of the last two weeks, so then it only refuses for a moment.
-        if (!tooOld(error) || Date.now() - m.at < 14 * dayMs) throw error;
+        // An address works for a month, and a file stays there for two weeks at least. Before that it only refuses
+        // for a moment.
+        const kept = statusOf(error) === 403 ? 28 : 14;
+        if (!tooOld(error) || (tries >= 0 && Date.now() - m.at < kept * dayMs)) throw error;
       }
-    const mine = this.expired.get(id),
-      coming = mine?.late || (mine?.asked && Date.now() - mine.asked < 600 * this.second);
-    // It would be the same with the next one, unless a person wants to know or the phone is sending it.
-    if (this.locked >= enough && tries >= 0 && !coming) {
+    // It would be the same with the next one, unless a person wants to know or the phone may be sending it.
+    if (this.locked >= enough && tries >= 0 && !this.expired.get(id)?.asked) {
       this.expired.delete(id);
       this.phoneFree = 0;
       throw new Gone(onlyThere);
@@ -820,7 +823,7 @@ export class WhatsApp implements Client {
     } catch (error) {
       if ((error as Error).message !== 'Media MAC mismatch') throw error;
       // A person may ask for the same file many times. That says nothing about the others.
-      throw new Gone(onlyThere, tries >= 0 && ++this.locked === enough);
+      throw new Gone(onlyThere, tries >= 0 && ++this.locked >= enough);
     }
     this.locked = 0;
   }
