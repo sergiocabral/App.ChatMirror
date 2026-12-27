@@ -21,7 +21,7 @@ With the application already running, the local owner can also use a second term
 - First run and upgrades default to disabled on port 8787. A successful change saves `web.enabled` and `web.port` in the private `settings.json`. Valid ports are 1024 through 65535. An omitted port reuses the last setting.
 - `enabled` is the saved preference. `running` indicates a live listener. On a port conflict, sync continues. Check `error`, free the port or select another, and start again. A failed port change preserves the old listener and setting.
 - **Settings → Turn off web interface** stops web access for everyone. Sync continues. Closing the browser or SSH tunnel leaves the server preference unchanged. Quitting the app stops the listener for that process. A restart honors the saved preference.
-- A restart or port change starts a new web session. Reload any open page. Close old tabs on unattended devices. Previously opened messages and downloaded files may remain visible there.
+- An open page goes on by itself after a restart of the service, and asks to be reloaded after an update. After a port change, open the new address. Close old tabs on unattended devices. Previously opened messages and downloaded files may remain visible there.
 
 ## Connecting over SSH
 
@@ -37,11 +37,11 @@ The listener binds to `127.0.0.1` only. The UI uses local assets, same-origin re
 
 ## Conversations
 
-1. In **Accounts**, check the alias, provider, connection, import progress, storage, warnings and transfer counts. Select **Open chats**. The selector changes the sending account and clears the current draft.
+1. In **Accounts**, check the alias, provider, connection, import progress, storage, warnings and transfer counts. Select **Open chats**. The selector changes the sending account. Each conversation keeps its own draft until the page closes.
 2. **Recent** shows conversations by activity. **Contacts** includes contacts without messages. Search by name or known phone across both. **Messages** searches archived text and previous versions across the account, including messages not yet loaded.
 3. Open a chat to see the latest 50 records in chronological order in the browser's time zone. Select **Load older messages** for the next page. Search results open around the matching message. Use **Jump to latest** to return. The active view refreshes about every four seconds while visible and outside dialogs. Reading uses the local archive and sends no read receipt.
-4. Select the conversation header to see the full account and destination. Check both before sending. Use **Reply** or attach a file, then click **Send** or press Enter. Shift+Enter inserts a line break. Existing conversations send immediately. **New message** accepts an international number or Telegram username. Review the destination before confirming a first message.
-5. **Accepted by provider** is a send receipt. Delivery and reading are separate. If the connection breaks, use **Check status** and verify the provider before retrying. The tab remembers the pending request key in session storage. The interface never automatically repeats the send. Dismissing the warning clears that local safeguard.
+4. Select the conversation header to see the full account and destination. Check both before sending. Use **Reply** or attach a file, then click **Send** or press Enter. Shift+Enter inserts a line break. Existing conversations send immediately. **New message** accepts an international number, with or without spaces, or a Telegram username. ChatMirror finds the person before you write. Review the destination before confirming a first message.
+5. A message leaves in the background, so you can go on to another conversation. Keep the page open until it leaves. While it is on its way, it appears at the end of the conversation with its progress. **Cancel** stops it if it did not leave yet. **Not sent** comes with the reason, and **Edit** gives the text and the file back. **Not confirmed** means that the provider did not answer. Check on your phone before sending it again. On WhatsApp, if the answer comes later, the message completes by itself. A sent message was accepted by the provider. Delivery and reading are separate. After a lost connection the page repeats a request only with its original key, so the message cannot leave twice. For messages without an answer, the tab remembers the account, the conversation and the request key, never the text.
 
 Email accounts have no composer. The trash button of an email shows its subject, files and size before moving it to the Trash of the server and deleting the local copy. [Email inboxes](./operations.md#email-inboxes) explains what is mirrored.
 
@@ -49,7 +49,7 @@ Message details show previous text and observed reactions where available. Media
 
 ## Administration
 
-- Use **Add account** or **Manage → Connect account**. WhatsApp supports a QR code or phone pairing. Telegram uses the API ID, API hash, phone, login code and two-step password when prompted. Email uses the IMAP server, user and password. Keep the dialog private. Finish or cancel a pairing before starting another. Challenges expire after five minutes. For a custom mirror location use the terminal wizard.
+- Use **Add account** or **Manage → Connect account**. WhatsApp supports a QR code or phone pairing. Telegram uses the API ID, API hash, phone, login code and two-step password when prompted. Email uses the IMAP server, user and password. Keep the dialog private. A new pairing ends the one before it. Challenges expire after five minutes. An account stays in the list if its first login fails, ready for another try. For a custom mirror location use the terminal wizard.
 - **Manage** lets you adjust quota, pause, resume, retry downloads, extend history and review alias changes. Extending history and resuming can retry failed transfers. Check the counts before continuing.
 - Preview cleanup by age, content and optional chat ID before confirming local deletion. Account removal requires typing the alias and choosing whether to retain the searchable archive or only files. Read the [storage and retention guide](./operations.md) before either action.
 - **Settings → Access profiles** controls account, conversation and operation scopes for remote clients. Review every grant. Revoking a profile leaves the corresponding SSH key in place. Configure SSH separately.

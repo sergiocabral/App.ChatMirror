@@ -23,6 +23,8 @@ function checksum(file: string) {
 }
 const body = (day: string, rows: Row[]) =>
   '# ' + day + ' (UTC)\n\n' + rows.map((row) => render(record(row))).join('');
+// Versions before 1.5.0 ordered the messages of a second by ID.
+const byId = (a: Row, b: Row) => a.at - b.at || (a.id < b.id ? -1 : 1);
 export type Item = { row: Row; source?: string; digest?: string };
 
 function combine(a: Item, b: Item): Item {
@@ -83,7 +85,10 @@ export function readArchive(a: Account, pair: Pair, chat: Chat, rooms: Room[], r
     for (const [day, page] of Map.groupBy(input, (r) => r.day)) {
       expected.add(day + '.md');
       const existing = fs.readFileSync(filePath(dir, day + '.md'), 'utf8');
-      check(existing === body(day, page), 'Modified or inconsistent Markdown page.');
+      check(
+        existing === body(day, page) || existing === body(day, page.toSorted(byId)),
+        'Modified or inconsistent Markdown page.',
+      );
       oldBytes += Buffer.byteLength(existing);
     }
     for (const row of input) {
@@ -119,7 +124,9 @@ export function readArchive(a: Account, pair: Pair, chat: Chat, rooms: Room[], r
       'Untracked file in conversation.',
     );
   }
-  return { items: [...items.values()], folders, oldBytes };
+  const order = new Map(rows.map((row, i) => [row.id, i]));
+  const sorted = [...items.values()].sort((a, b) => order.get(a.row.id)! - order.get(b.row.id)!);
+  return { items: sorted, folders, oldBytes };
 }
 export function writeArchive(dest: string, chat: Chat, items: Item[]) {
   directory(dest);

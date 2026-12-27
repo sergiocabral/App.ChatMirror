@@ -1,11 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { atomic, directory, filePath, free, hash, home, label, within } from '../core/disk.ts';
+import { setImmediate as turn } from 'node:timers/promises';
+import { atomic, directory, filePath, folderName, free, hash, home, within } from '../core/disk.ts';
 import {
   check,
   clean,
+  inTime,
   isoDay,
+  Later,
   PublicError,
   type Account,
   type Chat,
@@ -15,7 +18,7 @@ import {
   type RecordData,
 } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
-import { canonical, normalized, pairFor, verifiedTitle } from './addresses.ts';
+import { canonical, displayName, normalized, pairFor, verifiedTitle } from './addresses.ts';
 import { applyReaction } from './reactions.ts';
 import { mediaName, parsePage, render } from './transcript.ts';
 
@@ -41,11 +44,49 @@ export const asChat = (c: Room): Chat => ({
   kind: c.kind || undefined,
 });
 export const record = (r: Row): RecordData => JSON.parse(r.data);
-const title = (c: Chat) => label(c.name) + ' - ' + label(c.phone || c.id) + '-' + hash(c.id).slice(0, 10);
+// Providers only date messages to the second. Within one, follow their numbers, then the files of an email,
+// then the arrival.
+const terms = [
+  'at',
+  "CASE WHEN id GLOB '*[^0-9.]*' THEN rowid WHEN id GLOB '*.*' THEN 0 ELSE length(id) END",
+  'id',
+];
+export const inOrder = (direction: 'ASC' | 'DESC' = 'ASC') =>
+  terms.map((term) => term + ' ' + direction).join();
+// An unmounted disk leaves an empty folder or none at all. Never start a second archive there.
+export class FolderMissing extends PublicError {
+  constructor() {
+    super('Mirror folder missing. Reconnect its disk or restore the folder.');
+  }
+}
+const minute = 60000,
+  hour = 60 * minute;
+// How long to wait before each new try of an attachment. After the last one, only a person asks again.
+const pauses = [1, 5, 30, 120, 360, 1440, 1440, 1440, 1440].map((n) => n * minute);
+const unfinished = '.part-';
+// A transfer that stops moving never ends by itself.
+const patience = { start: 2 * minute, chunk: minute };
+// What could not be read has a label in its place, until its content comes.
+const label = (m: Pick<RecordData, 'text' | 'media'>) => !m.media && /^\[.+\]$/.test(m.text);
+const title = (c: Chat) =>
+  folderName(c.name) + ' - ' + folderName(c.phone || c.id) + '-' + hash(c.id).slice(0, 10);
 export class Mirror {
   store: Store;
+  private warnings = new Map<string, string>();
   constructor(store: Store) {
     this.store = store;
+  }
+  // How many messages of the chat came after this one.
+  position(a: Account, chat: string, id: string) {
+    return this.store.one<{ position: number }>(
+      `SELECT count(*) AS position FROM messages WHERE account=? AND chat=?
+ AND (${terms}) > (SELECT ${terms} FROM messages WHERE account=? AND chat=? AND id=?)`,
+      a.id,
+      chat,
+      a.id,
+      chat,
+      id,
+    )!;
   }
   contact(a: Account, c: Chat) {
     const pair = pairFor(this.store, a, c.id);
@@ -62,6 +103,13 @@ export class Mirror {
       pair ? verifiedTitle(c) : title(c),
     );
   }
+  // A better name than an address, but never over one from the address book.
+  suggest(a: Account, id: string, name: string) {
+    const chat = canonical(this.store, a, id);
+    const row = this.store.one<Room>('SELECT * FROM chats WHERE account=? AND chat=?', a.id, chat);
+    if (row && !displayName(row.name) && displayName(name))
+      this.store.run('UPDATE chats SET name=? WHERE account=? AND chat=?', displayName(name), a.id, chat);
+  }
   room(a: Account, id: string) {
     check(canonical(this.store, a, id) === id, 'Retired chat ID. Refresh chats list and use the current ID.');
     const c = this.store.one<Room>('SELECT * FROM chats WHERE account=? AND chat=?', a.id, id);
@@ -70,7 +118,7 @@ export class Mirror {
   }
   dir(a: Account, chat: string) {
     const room = this.room(a, chat);
-    directory(a.root);
+    this.present(a);
     return directory(within(a.root, room.folder));
   }
   row(a: Account, chat: string, id: string) {
@@ -120,17 +168,19 @@ export class Mirror {
       (history && input.at < a.since)
     )
       return;
-    const { pointer, ...v } = input;
+    const { pointer, changed = input.edited, ...v } = input;
     const pair = pairFor(this.store, a, v.chat.id);
     if (pair) {
       v.chat = normalized(this.store, a, v.chat);
       if (v.senderId === pair.phone) v.senderId = pair.lid;
       if (v.from === pair.phone) v.from = pair.lid;
     }
-    const before = this.row(a, v.chat.id, v.id);
-    if (before) {
-      const old = record(before);
-      if (v.edited && (!old.edited || old.edited < v.edited)) this.edit(a, v.chat.id, v.id, v.text, v.edited);
+    const before = this.row(a, v.chat.id, v.id),
+      old = before && record(before);
+    const revealed =
+      old && label(old) && !label(v) && !old.edited && !v.edited && !old.trimmed && !old.deleted;
+    if (old && !revealed) {
+      if (changed && (!old.edited || old.edited < changed)) this.edit(a, v.chat.id, v.id, v.text, changed);
       if (v.deleted) this.deleted(a, v.chat.id, [v.id], v.deleted);
       const refresh =
         v.media &&
@@ -143,6 +193,7 @@ export class Mirror {
         if (!this.cut(a, v.chat.id, 'media', before.at)) {
           updated.media = v.media;
           this.save(a, updated, pointer || null, 'pending', 0);
+          this.settled(before);
         }
       }
       return;
@@ -152,10 +203,18 @@ export class Mirror {
     if (textCut && (!v.media || mediaCut)) return;
     if (mediaCut && v.media) v.media = { name: 'Attachment', mime: '', removed: true };
     this.store.tx(() => {
+      if (before) this.drop(a, before);
       this.contact(a, v.chat);
       this.save(
         a,
-        { ...v, text: textCut ? '' : v.text, trimmed: textCut || undefined, versions: [] },
+        {
+          ...v,
+          text: textCut ? '' : v.text,
+          trimmed: textCut || undefined,
+          versions: [],
+          reactions: old?.reactions,
+          reactionHistory: old?.reactionHistory,
+        },
         !mediaCut && v.media ? pointer || null : null,
         v.media && !mediaCut ? 'pending' : '',
         0,
@@ -199,16 +258,21 @@ export class Mirror {
       this.save(a, m, row.pointer, row.download, row.bytes);
     }
   }
+  // Every message with this ID. Asking chat by chat is much faster than reading a large archive.
+  everywhere(a: Account, id: string) {
+    return this.store.all<Row>(
+      `SELECT m.* FROM chats c CROSS JOIN messages m
+ ON m.account=c.account AND m.chat=c.chat AND m.id=? WHERE c.account=?`,
+      id,
+      a.id,
+    );
+  }
   deleted(a: Account, chat: string | undefined, ids: string[], now = Date.now()) {
     for (const id of ids) {
+      // Telegram numbers the messages of a channel or large group apart, and always names it.
       const rows = chat
         ? [this.row(a, chat, id)]
-        : this.store.all<Row>(
-            'SELECT * FROM messages WHERE account=? AND id=? AND chat NOT LIKE ? ',
-            a.id,
-            id,
-            '-100%',
-          );
+        : this.everywhere(a, id).filter((r) => !r.chat.startsWith('-100'));
       for (const r of rows)
         if (r) {
           const m = record(r);
@@ -231,6 +295,7 @@ export class Mirror {
   }
   drop(a: Account, r: Row) {
     this.unlink(a, r);
+    this.settled(r);
     this.store.run('DELETE FROM messages WHERE account=? AND chat=? AND id=?', a.id, r.chat, r.id);
     this.mark(a, r.chat, r.day);
   }
@@ -241,8 +306,20 @@ export class Mirror {
       (!a.quota || (priorSize ?? this.store.mirrorSize(a.id)) + delta <= a.quota)
     );
   }
+  // A full disk must not turn a warning into another failure. It waits for the next flush.
   gap(a: Account, msg: string) {
+    this.warnings.set(a.id, msg);
+    try {
+      this.warn(a);
+    } catch {
+      // The flush shows the problem.
+    }
+  }
+  private warn(a: Account) {
+    const msg = this.warnings.get(a.id);
+    if (msg === undefined) return;
     this.store.run('UPDATE accounts SET gap=? WHERE id=?', msg, a.id);
+    this.warnings.delete(a.id);
   }
   low(a: Account) {
     this.store.run(
@@ -258,7 +335,15 @@ export class Mirror {
       JSON.stringify({ version: 1, account: hash(a.provider + '-' + a.identity), cuts }, null, 2),
     );
   }
-  verify(a: Account) {
+  here(a: Account) {
+    return fs.existsSync(path.join(a.root, '.chatmirror.json'));
+  }
+  present(a: Account) {
+    if (!this.here(a)) throw new FolderMissing();
+  }
+  // Only a person who connects an account creates its folder.
+  verify(a: Account, create = !a.identity) {
+    if (!create) this.present(a);
     directory(a.root);
     const file = filePath(a.root, '.chatmirror.json');
     if (fs.existsSync(file)) {
@@ -267,25 +352,43 @@ export class Mirror {
     } else {
       check(!fs.readdirSync(a.root).length, 'Unrecognized archive. Refusing to overwrite files.');
       this.manifest(a);
+      // A folder that is gone for good starts again with the text that the index has.
+      this.store.run('UPDATE pages SET dirty=1,size=0 WHERE account=?', a.id);
+      this.store.run(
+        `UPDATE messages SET download='failed',bytes=0,data=json_set(json_remove(data,'$.media.file'),'$.media.error','missing')
+ WHERE account=? AND json_extract(data,'$.media.file') IS NOT NULL`,
+        a.id,
+      );
     }
   }
+  // True if there may be more pages to write.
   flush(a: Account, limit = 16, cleanup = false) {
     const s = this.store;
-    if (!fs.existsSync(a.root)) throw new PublicError('Mirror root unavailable.');
+    this.present(a);
+    this.warn(a);
     const pending = s.all<{ path: string }>('SELECT path FROM garbage WHERE account=?', a.id);
     for (const item of pending) {
       fs.rmSync(filePath(a.root, item.path), { force: true });
       s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, item.path);
     }
-    this.writePages(a, limit, cleanup);
+    return this.writePages(a, limit, cleanup);
   }
-  writePages(a: Account, limit: number, cleanup = false) {
+  // Every pending page, in steps that let the rest of the program run.
+  async flushAll(a: Account) {
+    while (this.store.one('SELECT 1 FROM pages WHERE account=? AND dirty=1 LIMIT 1', a.id)) {
+      this.flush(a, 16, true);
+      await turn();
+    }
+    this.flush(a, 0);
+  }
+  private writePages(a: Account, limit: number, cleanup: boolean) {
     const s = this.store;
-    for (const p of s.all<Page>('SELECT * FROM pages WHERE account=? AND dirty=1 LIMIT ?', a.id, limit)) {
+    const pages = s.all<Page>('SELECT * FROM pages WHERE account=? AND dirty=1 LIMIT ?', a.id, limit);
+    for (const p of pages) {
       const dir = this.dir(a, p.chat),
         file = filePath(dir, p.day + '.md');
       const rows = s.all<Row>(
-        'SELECT * FROM messages WHERE account=? AND chat=? AND day=? ORDER BY at,id',
+        'SELECT * FROM messages WHERE account=? AND chat=? AND day=? ORDER BY ' + inOrder(),
         a.id,
         p.chat,
         p.day,
@@ -300,7 +403,7 @@ export class Mirror {
       const size = Buffer.byteLength(text);
       if (!cleanup && !this.canWrite(a, size - p.size, size)) {
         this.low(a);
-        return;
+        return false;
       }
       atomic(filePath(dir, 'contact.json'), JSON.stringify(asChat(this.room(a, p.chat)), null, 2) + '\n');
       atomic(file, text);
@@ -312,6 +415,7 @@ export class Mirror {
         p.day,
       );
     }
+    return pages.length === limit;
   }
   // Unlike a contact, a sender only exists here because of its emails.
   forget(a: Account, chat: string) {
@@ -328,16 +432,17 @@ export class Mirror {
     this.store.run('DELETE FROM chats WHERE account=? AND chat=?', a.id, chat);
   }
   detach(a: Account) {
-    this.flush(a, -1, true);
-    this.manifest(a);
+    if (this.here(a)) {
+      this.flush(a, -1, true);
+      this.manifest(a);
+    }
     this.store.tx(() => {
-      for (const table of ['messages', 'pages', 'chats', 'requests'])
+      for (const table of ['messages', 'pages', 'chats', 'requests', 'history', 'attempts', 'arrivals'])
         this.store.run('DELETE FROM ' + table + ' WHERE account=?', a.id);
       this.store.run('UPDATE accounts SET active=-1 WHERE id=?', a.id);
     });
   }
   reindex(a: Account) {
-    this.verify(a);
     this.store.tx(() => {
       for (const folder of fs.readdirSync(a.root, { withFileTypes: true })) {
         if (!folder.isDirectory()) continue;
@@ -374,75 +479,133 @@ export class Mirror {
       this.store.run('UPDATE accounts SET active=0 WHERE id=?', a.id);
     });
   }
-  async fetchOne(a: Account, client: Pick<Client, 'download'>, isLive: () => boolean) {
-    const r = this.store.one<Row>(
-      "SELECT * FROM messages WHERE account=? AND download='pending' ORDER BY at DESC LIMIT 1",
-      a.id,
+  private settled(r: Row) {
+    this.store.run('DELETE FROM attempts WHERE account=? AND chat=? AND id=?', r.account, r.chat, r.id);
+  }
+  private postpone(r: Row, tries: number, after: number) {
+    this.store.run(
+      `INSERT INTO attempts VALUES(?,?,?,?,?)
+ ON CONFLICT(account,chat,id) DO UPDATE SET tries=excluded.tries,after=excluded.after`,
+      r.account,
+      r.chat,
+      r.id,
+      tries,
+      after,
     );
-    if (!r) return false;
+  }
+  // An interrupted download leaves its file behind.
+  sweep(a: Account) {
+    try {
+      for (const name of fs.readdirSync(a.root))
+        if (name.startsWith(unfinished)) fs.rmSync(filePath(a.root, name), { force: true });
+    } catch {
+      // Without the folder, or with a file still open, there is nothing to do now.
+    }
+  }
+  // Download the newest attachment whose time has come. Returns when to look for another one.
+  async fetchOne(a: Account, client: Pick<Client, 'download'>, isLive: () => boolean) {
+    const now = Date.now();
+    const r = this.store.one<Row & { tries: number }>(
+      `SELECT m.*,coalesce(t.tries,0) tries FROM messages m LEFT JOIN attempts t USING(account,chat,id)
+ WHERE m.account=? AND m.download='pending' AND coalesce(t.after,0)<=? ORDER BY m.at DESC LIMIT 1`,
+      a.id,
+      now,
+    );
+    if (!r) {
+      const next = this.store.one<{ after: number | null }>(
+        'SELECT min(after) after FROM attempts WHERE account=? AND after>?',
+        a.id,
+        now,
+      );
+      return next?.after ?? Infinity;
+    }
     const m = record(r),
       media = m.media!;
     const dir = this.dir(a, r.chat);
     directory(within(dir, 'attachments'));
     const relative = mediaName(m),
       final = filePath(dir, relative);
-    const tmp = filePath(dir, 'attachments/.part-' + randomUUID());
-    if (!this.canWrite(a, media.size || 0)) {
-      this.low(a);
-      return false;
-    }
-    let error = false,
-      total = 0;
+    const tmp = filePath(a.root, unfinished + randomUUID());
+    let fits = this.canWrite(a, media.size || 0),
+      total = 0,
+      failure: unknown;
     try {
-      const chunks = await client.download({ ...m, pointer: r.pointer || undefined });
-      // Avoid a database-wide accounting query on each media chunk. Check again before publishing.
-      const priorSize = a.quota ? this.store.mirrorSize(a.id) : 0;
-      const handle = fs.openSync(tmp, 'wx', 0o600);
-      try {
-        for await (const chunk of chunks) {
-          if (!isLive()) return false;
-          total += chunk.length;
-          if (!this.canWrite(a, total, chunk.length, priorSize)) {
-            this.low(a);
-            return false;
+      if (fits)
+        try {
+          const chunks = await inTime(
+            client.download({ ...m, pointer: r.pointer || undefined }),
+            patience.start,
+          );
+          const source = chunks[Symbol.asyncIterator]();
+          // Avoid a database-wide accounting query on each media chunk. Check again before publishing.
+          const priorSize = a.quota ? this.store.mirrorSize(a.id) : 0;
+          const handle = fs.openSync(tmp, 'wx', 0o600);
+          let done = false;
+          try {
+            for (;;) {
+              const part = await inTime(source.next(), patience.chunk);
+              if (part.done) break;
+              if (!isLive()) return now;
+              total += part.value.length;
+              fits = this.canWrite(a, total, part.value.length, priorSize);
+              if (!fits) break;
+              fs.writeFileSync(handle, part.value);
+            }
+            done = fits;
+            fs.fsyncSync(handle);
+          } finally {
+            fs.closeSync(handle);
+            // Closing a stalled source may stall too.
+            if (!done) void Promise.resolve(source.return?.()).catch(() => {});
           }
-          fs.writeFileSync(handle, chunk);
+          if (fits && (!total || (media.size && media.size !== total))) throw new Error('Incomplete media');
+        } catch (e) {
+          failure = e;
         }
-        fs.fsyncSync(handle);
-      } finally {
-        fs.closeSync(handle);
-      }
-      check(total > 0 && (!media.size || media.size === total), 'Incomplete media.');
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOSPC') {
+      if ((failure as NodeJS.ErrnoException)?.code === 'ENOSPC') {
         this.low(a);
-        return false;
+        return now;
       }
-      error = true;
+      if (!isLive()) return now;
+      const latest = this.row(a, r.chat, r.id);
+      if (latest?.download !== 'pending') return now;
+      const updated = record(latest);
+      if (!failure && (!fits || !this.canWrite(this.store.account(a.id), total, 0))) {
+        if (!this.canWrite(this.store.account(a.id), 0)) {
+          this.low(a);
+          return now;
+        }
+        // Only this file does not fit. The others and the text go on.
+        this.postpone(r, r.tries, now + hour);
+        if (updated.media!.error !== 'waiting for space') {
+          updated.media!.error = 'waiting for space';
+          this.save(a, updated, latest.pointer, 'pending', 0);
+        }
+        return now;
+      }
+      if (!failure) {
+        fs.renameSync(tmp, final);
+        updated.media!.file = relative;
+        updated.media!.size = total;
+        delete updated.media!.error;
+        this.save(a, updated, null, '', total);
+        this.settled(r);
+        return now;
+      }
+      if (failure instanceof Later) {
+        this.postpone(r, r.tries, now + failure.ms);
+        return failure.everything ? now + failure.ms : now;
+      }
+      const pause = failure instanceof PublicError ? undefined : pauses[r.tries];
+      if (pause) this.postpone(r, r.tries + 1, Date.now() + pause);
+      else {
+        updated.media!.error = failure instanceof PublicError ? failure.message : 'unavailable';
+        this.save(a, updated, latest.pointer, 'failed', 0);
+        this.settled(r);
+      }
+      return now;
     } finally {
-      if (!isLive() || error || !total || this.store.account(a.id).paused) fs.rmSync(tmp, { force: true });
-    }
-    const latest = this.row(a, r.chat, r.id);
-    if (!isLive() || latest?.download !== 'pending') {
       fs.rmSync(tmp, { force: true });
-      return false;
     }
-    const updated = record(latest);
-    if (error) {
-      updated.media!.error = 'unavailable';
-      this.save(a, updated, latest.pointer, 'failed', 0);
-    } else {
-      if (!this.canWrite(this.store.account(a.id), total, 0)) {
-        fs.rmSync(tmp, { force: true });
-        this.low(a);
-        return false;
-      }
-      fs.renameSync(tmp, final);
-      updated.media!.file = relative;
-      updated.media!.size = total;
-      delete updated.media!.error;
-      this.save(a, updated, null, '', total);
-    }
-    return true;
   }
 }

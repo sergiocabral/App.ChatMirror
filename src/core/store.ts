@@ -2,7 +2,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { check, providerNames, PublicError, type Account, type Provider, validId } from './model.ts';
-import { home, initStorage } from './disk.ts';
+import { home, initStorage, real } from './disk.ts';
 import { recover } from './maintenance.ts';
 
 export class Store {
@@ -36,6 +36,13 @@ export class Store {
  CREATE TABLE IF NOT EXISTS chat_addresses(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,phone TEXT NOT NULL,lid TEXT NOT NULL,PRIMARY KEY(account,phone),UNIQUE(account,lid));
  CREATE TABLE IF NOT EXISTS maintenance(id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,done INTEGER NOT NULL);
  PRAGMA user_version=1;`);
+    // Earlier versions ignore these tables, so going back stays possible. A rename there updates them too.
+    const owner = 'account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE ON UPDATE CASCADE';
+    this.db
+      .exec(`CREATE TABLE IF NOT EXISTS arrivals(seq INTEGER PRIMARY KEY AUTOINCREMENT,${owner},identity TEXT NOT NULL,data TEXT NOT NULL,failed INTEGER NOT NULL DEFAULT 0);
+ CREATE INDEX IF NOT EXISTS arrived ON arrivals(account,seq);
+ CREATE TABLE IF NOT EXISTS history(${owner},chat TEXT NOT NULL,since INTEGER NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(account,chat));
+ CREATE TABLE IF NOT EXISTS attempts(${owner},chat TEXT NOT NULL,id TEXT NOT NULL,tries INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(account,chat,id));`);
     recover(this);
   }
   one<T>(sql: string, ...args: SQLInputValue[]) {
@@ -47,14 +54,17 @@ export class Store {
   run(sql: string, ...args: SQLInputValue[]) {
     return this.db.prepare(sql).run(...args);
   }
+  // Inside another transaction, a failure only undoes its own part.
   tx<T>(fn: () => T) {
-    this.db.exec('BEGIN IMMEDIATE');
+    const inner = this.db.isTransaction;
+    this.db.exec(inner ? 'SAVEPOINT part' : 'BEGIN IMMEDIATE');
     try {
       const out = fn();
-      this.db.exec('COMMIT');
+      this.db.exec(inner ? 'RELEASE part' : 'COMMIT');
       return out;
     } catch (e) {
-      this.db.exec('ROLLBACK');
+      // A full disk may have already ended the transaction. Its error matters more.
+      if (this.db.isTransaction) this.db.exec(inner ? 'ROLLBACK TO part; RELEASE part' : 'ROLLBACK');
       throw e;
     }
   }
@@ -79,11 +89,11 @@ export class Store {
       );
   }
   suggested(id: string, provider: Provider) {
-    return path.resolve(this.settings.mirror, providerNames[provider], id);
+    return real(path.join(this.settings.mirror, providerNames[provider], id));
   }
   add(id: string, provider: Provider, root: string | undefined, days: number, quota: number) {
     this.validateAlias(id);
-    const dir = path.resolve(root || this.suggested(id, provider));
+    const dir = root ? real(root) : this.suggested(id, provider);
     this.validateRoot(dir);
     check(
       !fs.existsSync(dir) || fs.readdirSync(dir).length === 0,

@@ -35,7 +35,7 @@ Only send with explicit permission for the selected account, destination and con
 ./bin/chatmirror messages status --account personal-tg --key demo-002
 ```
 
-`accepted` means the provider client returned a message ID. Delivery and reading are separate. If the result is uncertain or the connection drops, inspect status and verify in the provider app. A key is bound to the profile, account and request content. Reusing the key cannot resend the same request while its receipt exists. Avoid replaying uploads or submitting a new key after a timeout. Detaching files drops old receipts.
+`accepted` means that the provider took the message. Delivery and reading are separate. `refused` comes with the reason in `error`, and nobody received the message. `unknown` means that the provider did not answer. On WhatsApp it becomes `accepted` or `refused` if the answer comes later. `archived: false` marks a message of a conversation that keeps no copy here, such as a temporary one. If the result is uncertain or the connection drops, inspect status and verify in the provider app. A key is bound to the profile, account and request content. Reusing the key cannot resend the same request while its receipt exists. Avoid replaying uploads or submitting a new key after a timeout. Detaching files drops old receipts.
 
 ### Manage and clean up
 
@@ -46,6 +46,7 @@ Only send with explicit permission for the selected account, destination and con
 ./bin/chatmirror sync pause --account personal-wa
 ./bin/chatmirror sync resume --account personal-wa
 ./bin/chatmirror sync history --account personal-wa --days 90
+./bin/chatmirror attachments retry --account personal-wa --limit 50
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 1y --part media
 ```
 
@@ -86,7 +87,7 @@ In **P**, enter a profile name, account aliases, optional chat IDs per account a
 | `read`     | Account status, chats, messages and search               |
 | `download` | Read allowed attachment bytes                            |
 | `send`     | Stage uploads, send, reply, check request status         |
-| `sync`     | Pause, resume, extend an account's history               |
+| `sync`     | Pause, resume, extend history and retry attachments      |
 | `manage`   | Request setup or reconnection, adjust quotas, disconnect |
 | `cleanup`  | Preview and confirm local cleanup and email deletion     |
 
@@ -95,7 +96,7 @@ An omitted chat list allows all chats on that account. A restriction to specific
 Find the absolute Node and executable paths with `command -v node` and `realpath bin/chatmirror`. In the service user's `~/.ssh/authorized_keys`, use a **new dedicated public key**, with the forced command on the same line. Replace the sample paths and public key. If the app uses a custom private directory, prefix the command with `CHATMIRROR_HOME=/absolute/path`.
 
 ```text
-restrict,command="/opt/node/bin/node /opt/App.ChatMirror/bin/chatmirror gateway reader" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY reader
+restrict,command="/usr/bin/node /home/example/App.ChatMirror/bin/chatmirror gateway reader" ssh-ed25519 REPLACE_WITH_PUBLIC_KEY reader
 ```
 
 [OpenSSH authorized keys](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) explains the restrictions. Keep ordinary administration keys separate. The gateway recognizes only ChatMirror requests, never a shell, nested gateway or remote filesystem path. The service rechecks the profile on each call. To revoke access, remove the profile in **P**, remove the matching public key and terminate any open SSH sessions for that key. Do not reuse a revoked profile name with the old key installed.

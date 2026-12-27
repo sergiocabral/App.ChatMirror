@@ -14,11 +14,11 @@ import { listen } from '../src/interfaces/ipc.ts';
 import { filePath, sessionDir } from '../src/core/disk.ts';
 import { consolidate } from '../src/modules/consolidate.ts';
 import { observe } from '../src/modules/addresses.ts';
-import { Mirror, record } from '../src/modules/mirror.ts';
+import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { parsePage } from '../src/modules/transcript.ts';
 import { isoDay, type Message } from '../src/core/model.ts';
 
-const phone = '5511999990000@s.whatsapp.net',
+const phone = '12025550123@s.whatsapp.net',
   lid = '98765@lid',
   account = 'demo',
   at = Date.UTC(2026, 1, 1);
@@ -46,15 +46,15 @@ function fixture(t: test.TestContext) {
   s.run("UPDATE accounts SET identity='saved',active=1");
   const a = s.account(account),
     m = new Mirror(s);
-  m.verify(a);
+  m.verify(a, true);
   fs.mkdirSync(sessionDir(a.id));
   const db = new DatabaseSync(path.join(sessionDir(a.id), 'auth.sqlite'));
   db.exec('CREATE TABLE signal_keys(type TEXT,id TEXT,value TEXT)');
   for (const [k, v] of [
-    ['5511999990000', '98765'],
-    ['98765_reverse', '5511999990000'],
-    ['5511999990001', '222'],
-    ['222_reverse', '5511999990001'],
+    ['12025550123', '98765'],
+    ['98765_reverse', '12025550123'],
+    ['12025550124', '222'],
+    ['222_reverse', '12025550124'],
     ['333_reverse', '444'],
     ['444', '555'],
   ])
@@ -109,8 +109,8 @@ test('migration rebuilds verified singles and pairs, media, history, receipts an
   assert.equal(JSON.parse(receipt.result).chat, lid);
   assert.equal(receipt.signature, 'signature');
   const dir = m.dir(a, lid);
-  assert.match(path.basename(dir), /^Example - 5511999990000-[a-f0-9]{10}$/);
-  assert.match(path.basename(m.dir(a, '222@lid')), /^5511999990001-[a-f0-9]{10}$/);
+  assert.match(path.basename(dir), /^Example - 12025550123-[a-f0-9]{10}$/);
+  assert.match(path.basename(m.dir(a, '222@lid')), /^12025550124-[a-f0-9]{10}$/);
   const chat = JSON.parse(fs.readFileSync(filePath(dir, 'contact.json'), 'utf8'));
   const page = parsePage(fs.readFileSync(filePath(dir, isoDay(at) + '.md'), 'utf8'), chat, isoDay(at));
   assert.deepEqual(
@@ -138,6 +138,28 @@ test('migration rebuilds verified singles and pairs, media, history, receipts an
   assert.equal(record(m.row(a, lid, 'first')!).text, 'update');
   assert.ok(record(m.row(a, lid, 'media')!).deleted);
   assert.equal(s.one('SELECT 1 FROM chats WHERE chat=?', phone), undefined);
+});
+
+test('two addresses become one conversation in the order in which its messages came', (t) => {
+  const { m, s, a } = fixture(t);
+  // All in the same second.
+  const came = ['zeta', 'beta', 'alpha', 'gamma'];
+  for (const [i, id] of came.entries()) m.ingest(a, msg(i % 2 ? lid : phone, id));
+  m.flush(a, -1);
+  // Earlier versions wrote the messages of a second by ID.
+  const page = (chat: string) => path.join(m.dir(a, chat), isoDay(at) + '.md');
+  const [title, ...parts] = fs.readFileSync(page(phone), 'utf8').split(/(?=^## )/m);
+  fs.writeFileSync(page(phone), [title, ...parts.reverse()].join(''));
+  assert.ok(consolidate(s, a, consolidate(s, a).confirmation).applied);
+  const chat = { id: lid, name: 'Example' };
+  assert.deepEqual(
+    parsePage(fs.readFileSync(page(lid), 'utf8'), chat, isoDay(at)).map((x) => x.id),
+    came,
+  );
+  assert.deepEqual(
+    s.all<{ id: string }>('SELECT id FROM messages ORDER BY ' + inOrder()).map((r) => r.id),
+    came,
+  );
 });
 
 test('deduplicate matching IDs, preserve reactions, reject different content and stale previews', (t) => {
@@ -201,7 +223,7 @@ test('fresh accounts bind verified pairs on first use and keep scoped or cleaned
   m.contact(fresh, { id: phone, name: 'Example' });
   assert.equal(s.usage('fresh').messages, 1);
   assert.equal(m.row(fresh, phone, 'one')!.chat, lid);
-  assert.equal(m.room(fresh, lid).phone, '5511999990000');
+  assert.equal(m.room(fresh, lid).phone, '12025550123');
   assert.throws(() => m.room(a, lid));
   m.ingest(a, msg(phone, 'prior'));
   m.flush(a);

@@ -137,6 +137,12 @@ add(
   'Read a base64 chunk, then pass the returned offset until complete.',
   { account, chat, message, offset },
 );
+add(
+  'attachments.retry',
+  'sync',
+  'Ask the provider again for failed attachments, the newest first. Without a limit, for all of them.',
+  { account, chat: chat.optional(), message: message.optional(), limit: z.number().int().min(1).optional() },
+);
 add('sync.pause', 'sync', 'Pause this account without logging out.', { account });
 add('sync.resume', 'sync', 'Resume and retry incomplete history and media.', { account });
 add('sync.history', 'sync', 'Explicitly extend the original import window.', { account, days });
@@ -187,7 +193,7 @@ export class Api {
       this.calls--;
     }
   }
-  private async maintenance(a: Account, commit: (flush: boolean) => string) {
+  private async maintenance(a: Account, commit: () => string) {
     this.messenger.files.reap();
     check(
       this.calls === 1 && ![...this.messenger.files.pending.values()].some((u) => u.account === a.id),
@@ -263,17 +269,12 @@ export class Api {
         const confirmation = this.previews.verify({ owner, plan, interruptHistory }, v.confirmation);
         let reconnect;
         if (!confirmation) {
-          const requested = await this.maintenance(a, (flush) => {
+          const requested = await this.maintenance(a, () => {
             const fresh = access(owner);
             check(fresh.permissions.includes('manage') && permitted(fresh, a.id), 'Permission denied.');
             allowChat(fresh, a.id);
             const current = renamePlan(store, store.account(a.id), v.newAlias);
             check(JSON.stringify(current) === JSON.stringify(plan), 'Preview changed. Preview again.');
-            if (flush) {
-              // Finish pending projections without consuming the attachment or cleanup queues.
-              s.m.writePages(a, -1);
-              check(!store.account(a.id).paused, 'Mirror writes paused. Check storage before renaming.');
-            }
             return rename(store, current);
           });
           reconnect = requested ? 'pending' : 'not_requested';
@@ -290,7 +291,7 @@ export class Api {
         };
       }
       case 'accounts.configure':
-        store.run('UPDATE accounts SET quota=? WHERE id=?', v.quota, a.id);
+        s.configure(a, v.quota);
         return s.status(store.account(a.id));
       case 'accounts.reconnect':
         check(!s.clients.get(a.id)?.ready, 'Already connected.');
@@ -353,6 +354,9 @@ export class Api {
         return this.messenger.files.append(owner, a, v.data, v.offset, v.upload, v.name, v.size);
       case 'attachments.download':
         return this.messenger.files.read(a, v.chat, v.message, v.offset);
+      case 'attachments.retry':
+        check(!v.message || v.chat, 'A message needs its chat ID.');
+        return { account: a.id, requested: s.refetch(a, v.chat, v.message, v.limit) };
       case 'sync.pause':
         await s.pause(a);
         break;

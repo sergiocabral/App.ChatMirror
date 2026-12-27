@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { Readable } from 'node:stream';
+import type { Arrival } from '../modules/arrivals.ts';
 export const providers = ['whatsapp', 'telegram', 'email'] as const;
 export type Provider = (typeof providers)[number];
 export const providerNames: Record<Provider, string> = {
@@ -42,6 +43,8 @@ export type Message = {
   replyTo?: string;
   media?: Attachment;
   edited?: number;
+  // When the content changed, also if the provider shows no mark for it.
+  changed?: number;
   deleted?: number;
   pointer?: string;
 };
@@ -93,53 +96,119 @@ export type Pair = {
   ask: (prompt: string, secret?: boolean) => Promise<string>;
   show: (text: string) => void;
   qr?: (challenge: string) => void;
+  // Set when the person gives up.
+  signal?: AbortSignal;
 };
 export type FileInput = { path: string; name: string; mime: string };
 export type Outgoing = { chat: Chat; text: string; attachment?: FileInput; reply?: Message };
 export type Hooks = {
   ready: (identity: string) => void;
-  anchors: (chat?: string) => Message[];
+  // The oldest message of every chat whose past was not read back to this date yet.
+  anchors: (since: number) => Message[];
+  // A recent message that is not the first of its chat, so the phone must have something before it.
+  recent: () => Message | undefined;
+  // What the archive already has from the past of a chat. The end is now unless the provider says otherwise.
+  past: (chat: string) => { since: number; until: number } | undefined;
+  covered: (chat: string, since: number, until?: number) => void;
   get: (chat: string, id: string) => Message | undefined;
   // Email only. Compare the archive with every ID in the inbox and return the complete ones.
   inbox: (ids: Set<string>) => Set<string>;
   // Email only. Whether a local cleanup covers everything in an email, so there is no need to read it.
   cleaned: (chat: string, at: number, files: boolean) => boolean;
   status: (status: string) => void;
-  gap: (message: string) => void;
+  // Something may be missing, so the history is read again soon. The text stays as a warning until then.
+  gap: (warning?: string) => void;
+  // With a reason and a login that is still good, ChatMirror waits longer before it connects again.
   stopped: (loggedOut: boolean, reason?: string) => void;
-  linked?: (one: string, other: string) => void;
+  // WhatsApp only. It never sends these again, so they go to disk at once, even before the account is ready.
+  arrive: (identity: string, items: Arrival[]) => void;
+  // Wait until everything that arrived is in the archive.
+  archived: () => Promise<void>;
   contacts: (chats: Chat[]) => void;
   receive: (message: Message, history?: boolean) => Promise<void>;
-  react: (chat: string, id: string, change: ReactionChange, alternateChat?: string) => void;
+  react: (chat: string, id: string, change: ReactionChange) => void;
   deleted: (chat: string | undefined, ids: string[]) => void;
   edit: (chat: string, id: string, text: string, now: number) => void;
+  // The provider answered late about a message sent from here. A reason means that it was refused.
+  outcome: (id: string, reason?: string) => void;
 };
 export interface Client {
   start(pair?: Pair): Promise<void>;
-  history(since: number): Promise<void>;
+  // Resolves only after a complete pass, with a warning if something is gone that no other pass can bring.
+  history(since: number): Promise<string | void>;
   resolve(target: string): Promise<Chat>;
-  send(data: Outgoing): Promise<Message>;
+  // Throws Refused if nobody will receive it and Uncertain if the provider did not confirm it.
+  send(data: Outgoing): Promise<Sent>;
   download(m: Message): Promise<Readable | AsyncIterable<Uint8Array>>;
   close(logout: boolean): Promise<void>;
 }
 export type Factory = (account: Account, dir: string, hooks: Hooks) => Promise<Client>;
+// A chat with disappearing messages receives it, but it stays out of the archive.
+export type Sent = Message & { temporary?: boolean };
 export class PublicError extends Error {}
+// The provider refused the saved login, or there is none. Only a person can continue.
+export class LoginRequired extends PublicError {
+  reason?: string;
+  constructor(reason?: string) {
+    super(reason ?? 'Reconnect in the local menu.');
+    this.reason = reason;
+  }
+}
+// A connection problem that may pass by itself.
+export class Temporary extends PublicError {}
+export class Refused extends PublicError {}
+export class Uncertain extends PublicError {
+  sent?: Sent;
+  constructor(sent?: Sent) {
+    super('Delivery uncertain. Check the chat and operation status before sending anything again.');
+    this.sent = sent;
+  }
+}
+// Not a failure. Worth another try after this time, for one file or for the whole account.
+export class Later extends Error {
+  ms: number;
+  everything: boolean;
+  constructor(ms: number, everything = false) {
+    super('Try again later.');
+    this.ms = ms;
+    this.everything = everything;
+  }
+}
 export function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new PublicError(message);
 }
-export function safeError(error: unknown) {
+export function safeError(
+  error: unknown,
+  other = 'Operation failed. Check connection, permissions and inputs.',
+) {
   if (error instanceof PublicError) return error.message;
-  const code = (error as NodeJS.ErrnoException)?.code;
-  return code === 'ENOSPC'
-    ? 'Disk full. Free space and resume.'
-    : code === 'EACCES'
-      ? 'Access denied. Check directory permissions.'
-      : 'Operation failed. Check connection, permissions and inputs.';
+  const { code, errcode } = (error ?? {}) as { code?: string; errcode?: number };
+  // SQLite has its own number for a full disk.
+  if (code === 'ENOSPC' || errcode === 13) return 'Disk full. Free space and resume.';
+  return code === 'EACCES' ? 'Access denied. Check directory permissions.' : other;
 }
 export const GiB = 1024 ** 3;
 export const dayMs = 86400000;
 export const isoDay = (date: number) => new Date(date).toISOString().slice(0, 10);
 export const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export async function inTime<T>(work: Promise<T>, ms: number) {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Time limit reached')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+// Spaces, dots, dashes and parentheses are only decoration in a phone number.
+export const target = (value: string) => {
+  const text = value.trim();
+  return /^\+[\d\s().-]+$/.test(text) ? '+' + text.replace(/\D/g, '') : text;
+};
 export const clean = (value: string) =>
   value.replace(/[\x00-\x1F\x7F-\x9F\u2028-\u202e\u2066-\u2069]/gu, ' ');
 export const validId = (s: string) => /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/.test(s);

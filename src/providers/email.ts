@@ -12,6 +12,7 @@ import {
   check,
   clean,
   dayMs,
+  LoginRequired,
   PublicError,
   wait,
   type Chat,
@@ -49,7 +50,7 @@ export const emailIdentity = ({ user, host }: Pick<Login, 'user' | 'host'>) =>
   (user.includes('@') ? user : user + '@' + host).toLowerCase();
 const loginFile = (dir: string) => path.join(dir, 'login.json');
 function savedLogin(dir: string): Login {
-  check(fs.existsSync(loginFile(dir)), 'Reconnect in the local menu.');
+  if (!fs.existsSync(loginFile(dir))) throw new LoginRequired();
   return JSON.parse(fs.readFileSync(loginFile(dir), 'utf8'));
 }
 
@@ -91,7 +92,7 @@ export function emailFailure(error: unknown, interactive: boolean) {
   if (error instanceof PublicError) return error;
   const e = error as { authenticationFailed?: boolean; serverResponseCode?: string; code?: string };
   const busy = ['UNAVAILABLE', 'SERVERBUG', 'INUSE', 'LIMIT'].includes(e.serverResponseCode ?? '');
-  if (e.authenticationFailed && !busy) return new PublicError('The server refused this user or password.');
+  if (e.authenticationFailed && !busy) return new LoginRequired('The server refused this user or password.');
   if (!interactive) return error;
   if (busy) return new PublicError('The server is busy. Try again in a few minutes.');
   return new PublicError(
@@ -265,12 +266,13 @@ export class Email implements Client {
     }
     if (this.closed) return;
     if (!imap.usable) throw Error('Connection closed');
-    if (pair) atomic(loginFile(this.dir), JSON.stringify(this.login));
     imap.on('close', () => {
       clearInterval(this.timer);
       if (!this.closed) this.hooks.stopped(false);
     });
     this.hooks.ready(emailIdentity(this.login));
+    // Another mailbox was refused above, and the saved login stays.
+    if (pair && !this.closed) atomic(loginFile(this.dir), JSON.stringify(this.login));
     const changed = () => {
       if (this.closed || this.since === undefined) return;
       this.refresh().catch((e) => {

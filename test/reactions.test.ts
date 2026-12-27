@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { useSqliteAuthState } from '@whiskeysockets/baileys';
+import { useSqliteAuthState, type proto, type WAMessage, type WAMessageKey } from '@whiskeysockets/baileys';
 import { html, Long, Message, MessageReactions, PeersIndex, type tl } from '@mtcute/node';
-import { WhatsApp, whatsappMessage, whatsappReaction } from '../src/providers/whatsapp.ts';
+import { whatsappArrivals, whatsappMessage, whatsappReaction } from '../src/providers/whatsapp.ts';
 import { Telegram, telegramReactions } from '../src/providers/telegram.ts';
+import { sessionDir } from '../src/core/disk.ts';
 import { Store } from '../src/core/store.ts';
 import { Sessions } from '../src/core/sessions.ts';
 import { Cleanup } from '../src/modules/cleanup.ts';
@@ -53,7 +54,21 @@ async function setup(t: TestContext, provider: Provider = 'whatsapp') {
     m = sessions.m;
   const row = (chat: string, id: string) => m.row(a, chat, id)!;
   const page = (chat: string) => path.join(m.dir(a, chat), isoDay(at) + '.md');
-  return { a, m, hooks, row, page, store, sessions };
+  const wa = {
+    async accept(raw: WAMessage, history: boolean) {
+      hooks.arrive('fixture', whatsappArrivals(raw, history));
+      await hooks.archived();
+    },
+    async receiveReaction(target: WAMessageKey, reaction: proto.IReaction) {
+      whatsappReaction(
+        (chat, id, change) => hooks.arrive('fixture', [{ type: 'reaction', chat, id, change }]),
+        target,
+        reaction,
+      );
+      await hooks.archived();
+    },
+  };
+  return { a, m, hooks, wa, row, page, store, sessions };
 }
 
 const chat = '456@g.us';
@@ -73,8 +88,7 @@ function envelope(n: number, text: string) {
 }
 
 test('WhatsApp envelopes, socket updates and history converge on one message across UTC days', async (t) => {
-  const { hooks, row, store, m, a, page } = await setup(t);
-  const wa = new WhatsApp('', hooks);
+  const { hooks, wa, row, store, m, a, page } = await setup(t);
   const first = envelope(1, '👍');
   const second = envelope(2, '❤️');
   const third = envelope(3, '');
@@ -131,8 +145,7 @@ test('WhatsApp envelopes, socket updates and history converge on one message acr
 });
 
 test('direct reactions preserve emoji messages and cannot forge headers or target protected content', async (t) => {
-  const { hooks, row, store, m, a, page } = await setup(t);
-  const wa = new WhatsApp('', hooks);
+  const { wa, row, store, m, a, page } = await setup(t);
   const peer = '321@lid',
     key = { ...target, remoteJid: peer };
   const emoji = { ...original, key, message: { conversation: '👍' } };
@@ -189,12 +202,14 @@ async function mapped(t: TestContext, legacy = false) {
   const fixture = await setup(t);
   // A pre-upgrade account must retain its exact routing until the owner migrates it.
   if (legacy) fixture.store.run('DELETE FROM unified');
-  const wa = new WhatsApp('', fixture.hooks);
-  const db = (wa.db = await useSqliteAuthState({ dbPath: ':memory:', driver: 'node:sqlite' }));
+  const db = await useSqliteAuthState({
+    dbPath: path.join(sessionDir('demo'), 'auth.sqlite'),
+    driver: 'node:sqlite',
+  });
   t.after(() => db.close());
   await db.state.keys.set({ 'lid-mapping': { '123_reverse': '456', '456': '123' } });
   const read = (chat: string) => record(fixture.row(chat, target.id));
-  return { ...fixture, wa, db, read };
+  return { ...fixture, db, read };
 }
 
 test('WhatsApp reactions and removals use the original direct chat across phone and LID addresses', async (t) => {
@@ -371,7 +386,7 @@ for (const part of ['text', 'media', 'all'] as const)
     const markdown = () => fs.readFileSync(page(chat), 'utf8');
     assert.ok(!markdown().includes('private'));
     assert.match(markdown(), /Attachment · note.txt[\s\S]+Reactions/);
-    cleanup.confirm('operator', a, preview());
+    await cleanup.confirm('operator', a, preview());
     await hooks.receive(source, true);
     hooks.react(chat, source.id, reaction);
     m.flush(a);
@@ -445,5 +460,10 @@ test('a fresh WhatsApp account discovers both directions before routing messages
   assert.ok(fs.existsSync(page(lid)));
   assert.equal(store.one('SELECT 1 FROM chats WHERE chat=?', phone), undefined);
   await db.state.keys.set({ 'lid-mapping': { '456': '789', '789_reverse': '456' } });
-  await assert.rejects(wa.accept(sourceAt(phone), false), /Conflicting/);
+  // The number now belongs to someone else. The old conversation stays and the new one is archived too.
+  const later = { ...target, remoteJid: phone, id: 'later' };
+  await wa.accept({ ...original, key: later }, false);
+  assert.ok(m.row(a, '789@lid', 'later'));
+  assert.equal(read(lid).id, target.id);
+  assert.equal(store.usage(a.id).messages, 2);
 });

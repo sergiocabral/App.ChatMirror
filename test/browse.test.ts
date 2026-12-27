@@ -32,7 +32,7 @@ for (const provider of ['whatsapp', 'telegram'] as const)
           id: id(n),
           name: n < 3 ? '...' : n === 4 ? id(n) : 'José',
           kind: 'user',
-          phone: n === 5 ? '5511999990000' : undefined,
+          phone: n === 5 ? '12025550123' : undefined,
         },
         mine: false,
         from: 'Contact',
@@ -56,7 +56,7 @@ for (const provider of ['whatsapp', 'telegram'] as const)
     assert.equal((await get({ view: 'contacts' })).rows[0].last, null);
     assert.equal((await get({ query: 'other' })).total, 1);
     assert.equal((await get({ query: 'jose' })).total, 24);
-    assert.equal((await get({ query: '+55 (11) 99999' })).rows[0].id, id(5));
+    assert.equal((await get({ query: '+1 (202) 555' })).rows[0].id, id(5));
     assert.equal((await get({ query: '800004' })).total, 0);
     assert.equal((await get({ query: 'jose' }, 'limited')).total, 1);
     assert.equal((await get({ view: 'all' }, 'limited')).total, 2);

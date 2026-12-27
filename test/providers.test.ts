@@ -120,3 +120,95 @@ test('Telegram code-only and two-step flows leave no credential in prompts or lo
     assert.ok(!output.join(' ').includes('hidden-input'));
   }
 });
+
+test('WhatsApp menus, polls, places and contacts keep what a person reads', () => {
+  const read = (message: proto.IMessage) =>
+    whatsappMessage({
+      key: { id: 'x', remoteJid: '12025550123@s.whatsapp.net' },
+      messageTimestamp: 1,
+      message,
+    });
+  const text = (value: string) => ({ extendedTextMessage: { text: value } });
+  const reply = (displayText: string) => ({ quickReplyButton: { displayText } });
+  const file = { mimetype: 'image/jpeg', mediaKey: Buffer.alloc(32) };
+  const card = 'BEGIN:VCARD\nFN:Dr. Example\nitem1.TEL;waid=1:+1 202-555-0123\nEND:VCARD';
+  const options = [{ optionName: 'Saturday' }, { optionName: 'Sunday' }];
+  const cases: [proto.IMessage, string][] = [
+    [
+      {
+        templateMessage: {
+          hydratedTemplate: {
+            hydratedContentText: 'See you on Friday.',
+            hydratedButtons: [reply('Confirm')],
+          },
+        },
+      },
+      'See you on Friday.\n- Confirm',
+    ],
+    [
+      {
+        buttonsMessage: {
+          contentText: 'Was it you?',
+          footerText: 'Example Bank',
+          buttons: [{ buttonText: { displayText: 'Yes' } }],
+        },
+      },
+      'Was it you?\nExample Bank\n- Yes',
+    ],
+    [
+      {
+        listMessage: {
+          title: 'Support',
+          description: 'Choose a subject',
+          sections: [{ rows: [{ title: 'Bills', description: 'Second copy' }] }],
+        },
+      },
+      'Support\nChoose a subject\n- Bills: Second copy',
+    ],
+    [
+      {
+        viewOnceMessage: {
+          message: {
+            interactiveMessage: {
+              body: { text: 'How can we help?' },
+              nativeFlowMessage: { buttons: [{ buttonParamsJson: '{"display_text":"Talk to us"}' }] },
+            },
+          },
+        },
+      },
+      'How can we help?\n- Talk to us',
+    ],
+    [{ buttonsResponseMessage: { selectedDisplayText: 'Yes' } }, 'Yes'],
+    [{ listResponseMessage: { title: 'Bills' } }, 'Bills'],
+    [{ pollCreationMessageV3: { name: 'Which day?', options } }, 'Poll: Which day?\n- Saturday\n- Sunday'],
+    [
+      { locationMessage: { degreesLatitude: 1.5, degreesLongitude: -2, name: 'Station' } },
+      'Location: Station\n1.5, -2',
+    ],
+    [
+      { contactMessage: { displayName: 'Dr. Example', vcard: card } },
+      'Contact: Dr. Example, +1 202-555-0123',
+    ],
+    // Whoever has the code can enter the group.
+    [
+      { groupInviteMessage: { groupName: 'Neighbors', inviteCode: 'SECRET', caption: 'Join us' } },
+      'Group invitation: Neighbors\nJoin us',
+    ],
+    [{ callLogMesssage: { callOutcome: 1 } }, 'Missed voice call'],
+    [{ callLogMesssage: { isVideo: true, callOutcome: 0, durationSecs: 90 } }, 'Video call, 2 min'],
+    [{ botInvokeMessage: { message: text('What is the capital?') } }, 'What is the capital?'],
+    [{ placeholderMessage: { type: 0 } }, '[This message only opens on the phone]'],
+  ];
+  for (const [message, expected] of cases) assert.equal(read(message)?.text, expected);
+  const banner = read({ templateMessage: { hydratedTemplate: { imageMessage: file } } });
+  assert.equal(banner?.media?.mime, 'image/jpeg');
+  // Votes and pins change another message, and temporary content never reaches the disk.
+  for (const message of [
+    { pollUpdateMessage: {} },
+    { pinInChatMessage: {} },
+    { ephemeralMessage: { message: text('Gone soon') } },
+    { viewOnceMessageV2: { message: { imageMessage: file } } },
+    { imageMessage: { ...file, viewOnce: true } },
+  ])
+    assert.equal(read(message), undefined);
+});

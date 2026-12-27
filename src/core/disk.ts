@@ -4,16 +4,24 @@ import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { check, clean, GiB } from './model.ts';
 
+// Some systems reach the home folder through a symbolic link. Only what is inside our folders must be real.
+export function real(dir: string): string {
+  const full = path.resolve(dir),
+    parent = path.dirname(full);
+  if (fs.existsSync(full)) return fs.realpathSync(full);
+  return parent === full ? full : path.join(real(parent), path.basename(full));
+}
 export const home = () => {
-  const dir = path.resolve(process.env.CHATMIRROR_HOME || path.join(os.homedir(), '.chatmirror'));
-  const clone = path.resolve(import.meta.dirname, '../..');
+  const dir = real(process.env.CHATMIRROR_HOME || path.join(os.homedir(), '.chatmirror'));
+  const clone = path.resolve(import.meta.dirname, '../..'),
+    user = real(os.homedir());
   check(
     dir !== '/' &&
-      dir !== os.homedir() &&
+      dir !== user &&
       dir !== clone &&
       !dir.startsWith(clone + '/') &&
       !clone.startsWith(dir + '/') &&
-      !os.homedir().startsWith(dir + '/'),
+      !user.startsWith(dir + '/'),
     'Choose a dedicated private directory outside the clone.',
   );
   return dir;
@@ -54,15 +62,13 @@ export function atomic(file: string, data: string) {
   }
 }
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
-export const label = (s: string) =>
-  Array.from(
-    clean(s)
-      .replace(/[^\p{L}\p{N}._ -]+/gu, '_')
-      .trim()
-      .replace(/^\.+/, '') || 'unknown',
-  )
+// Existing attachments depend on this exact result.
+export const label = (s: string, unsafe = /[^\p{L}\p{N}._ -]+/gu) =>
+  Array.from(clean(s).replace(unsafe, '_').trim().replace(/^\.+/, '') || 'unknown')
     .slice(0, 35)
     .join('');
+// Many alphabets write vowels as separate marks.
+export const folderName = (s: string) => label(s, /[^\p{L}\p{M}\p{N}._ -]+/gu);
 export const free = (dir: string) => {
   const st = fs.statfsSync(dir);
   return st.bavail * st.bsize;

@@ -21,7 +21,7 @@ export function wrap(text: string, columns = process.stdout.columns || 80, inden
   return lines.map((l) => indent + l).join('\n');
 }
 
-type Status = ReturnType<Sessions['status']>;
+type Status = ReturnType<Sessions['status']> & { root?: string };
 export function accountBlock(r: Status, columns = process.stdout.columns || 80) {
   const detail = (s: string) => wrap(s, columns, '  ');
   // Leave the alias intact for copying, even if the terminal soft-wraps it.
@@ -32,6 +32,7 @@ export function accountBlock(r: Status, columns = process.stdout.columns || 80) 
     detail(r.messages + ' saved messages'),
     detail('Attachments · ' + r.pending + ' pending, ' + r.failed + ' failed'),
     ...(r.issue ? [detail('Warning · ' + r.issue)] : []),
+    ...(r.status === 'folder missing' && r.root ? [detail('Folder · ' + r.root)] : []),
   ].join('\n');
 }
 export const historyWindow = (since: number) =>

@@ -11,6 +11,7 @@ import {
   initialDays,
   providers,
   safeError,
+  target as recipient,
   type Account,
   type Pair,
   type Provider,
@@ -58,10 +59,19 @@ export async function menu(api: Api) {
     rl.close();
     process.emit('SIGINT', 'SIGINT');
   });
+  let closed = false;
+  rl.on('close', () => {
+    closed = true;
+  });
   const lines = rl[Symbol.asyncIterator]();
   const eof = Symbol('EOF');
   const ask = async (prompt: string, secret = false) => {
-    process.stdout.write(prompt);
+    // Editing redraws the line, and readline must know what comes before the answer.
+    if (closed) process.stdout.write(prompt);
+    else {
+      rl.setPrompt(prompt);
+      rl.prompt();
+    }
     hidden = secret;
     try {
       const answer = await lines.next();
@@ -73,8 +83,10 @@ export async function menu(api: Api) {
     }
   };
   const yes = async (prompt: string) => /^(y|yes)$/i.test(await ask(prompt + ' [y/N] '));
-  const num = async (prompt: string, defaultValue: number) => {
-    const n = Number((await ask(`${prompt} [${defaultValue}]: `)) || defaultValue);
+  const num = async (prompt: string, current: number) => {
+    const answer = await ask(`${prompt} [${Number(current.toFixed(2))}]: `);
+    if (!answer) return current;
+    const n = Number(answer);
     check(Number.isSafeInteger(n) && n >= 0 && n < 1000000, 'Enter a non-negative whole number.');
     return n;
   };
@@ -85,7 +97,18 @@ export async function menu(api: Api) {
       console.log('Already connected.');
       return;
     }
-    if (s.clients.has(a.id)) await s.stop(a, false);
+    let typed = false;
+    if (a.active === 1) console.log('Trying the saved login first.');
+    await s.connect(a, () => {
+      typed = true;
+      return details(a);
+    });
+    console.log(
+      (typed ? 'Connected.' : 'Connected with the saved login.') +
+        ' History synchronization runs in the background.',
+    );
+  }
+  async function details(a: Account) {
     const opts: Pair = { ask, show: (value) => console.log(value) };
     if (a.provider === 'telegram') {
       console.log('Create API credentials at https://my.telegram.org/apps. These prompts are private.');
@@ -108,10 +131,12 @@ export async function menu(api: Api) {
       console.log('Using one phone? Choose Link with phone number instead and enter the code shown here.');
       opts.phone = await ask('Phone (+country code) for pairing code, or Enter for QR: ', true);
     }
-    if (opts.phone) check(/^\+[1-9]\d{6,14}$/.test(opts.phone), 'Enter an international phone number.');
+    if (opts.phone) {
+      opts.phone = recipient(opts.phone);
+      check(/^\+[1-9]\d{6,14}$/.test(opts.phone), 'Enter an international phone number.');
+    }
     console.log('Connecting.' + (a.provider === 'email' ? '' : ' Finish authentication in your mobile app.'));
-    await s.connect(a, opts);
-    console.log('Connected. History synchronization runs in the background.');
+    return opts;
   }
   async function newAlias() {
     console.log(
@@ -143,12 +168,8 @@ export async function menu(api: Api) {
     const days = await num('Initial history in days (0 = all available)', initialDays[provider]);
     const quota = await num('Mirror quota in MiB (0 = no account limit)', 0);
     const a = store.add(alias, provider, root ? expand(root) : undefined, days, quota * 1024 ** 2);
-    try {
-      await pair(a);
-    } catch (e) {
-      store.run("DELETE FROM accounts WHERE id=? AND identity=''", a.id);
-      throw e;
-    }
+    console.log('Account added. If the login fails, choose [I] to try again or [R] to remove it.');
+    await pair(a);
   }
   async function manageProfiles() {
     console.log('Access profiles: ' + (profiles().join(', ') || 'none'));
@@ -257,7 +278,8 @@ export async function menu(api: Api) {
     if (!(email ? ['v'] : ['v', 's', 'r']).includes(mode)) return;
     const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
     if (mode === 'v') return browse('messages.list', { ...data, chat });
-    const target = chat ? undefined : await ask('New recipient (+number or @username): ');
+    const target = chat ? undefined : recipient(await ask('New recipient (+number or @username): '));
+    check(chat || /^(\+[1-9]\d{6,14}|@\w{4,32})$/.test(target!), 'Enter +country and number, or @username.');
     const message = mode === 'r' ? await ask('Reply to message ID: ') : undefined;
     const text = await ask('Message or caption: ');
     const file = await ask('File path (optional): ');
@@ -270,7 +292,8 @@ export async function menu(api: Api) {
         ...data,
         chat: chat || undefined,
         target,
-        message,
+        // Only a reply takes this field.
+        ...(message && { message }),
         text,
         upload,
         key,
@@ -438,7 +461,7 @@ export async function menu(api: Api) {
     }
     for (;;) {
       console.log('\nAccounts');
-      for (const a of store.accounts()) console.log('\n' + accountBlock(s.status(a)));
+      for (const a of store.accounts()) console.log('\n' + accountBlock({ ...s.status(a), root: a.root }));
       console.log(
         '\n[A] Add  [C] Configure  [I] Connect\n[R] Remove  [M] Messages  [S] Sync\n[D] Disk usage  [L] Cleanup\n[P] Access profiles  [W] Web interface  [Q] Quit',
       );

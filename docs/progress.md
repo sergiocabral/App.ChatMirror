@@ -42,3 +42,14 @@
 - Added `messages.delete` to the terminal, CLI, RPC, MCP and web interface, under the existing `cleanup` permission. A preview and its confirmation move emails to the Trash of the server and remove the local copies.
 - Tested with a synthetic IMAP server over TLS. The cases cover exact attachments, live arrival, a read-only inbox, lost connections, incomplete listings, refused logins, untrusted certificates, renumbered inboxes, expired copies, deletion scopes, missing or old text encodings and hostile HTML. Also checked against a disposable Dovecot server with invented emails.
 - Files of one message and messages of the same second now appear in the web interface in the order of the daily page.
+
+## 1.5.0
+
+- WhatsApp messages are written to disk as they arrive and leave that queue only once archived. Before, a message that waited for a stopped ChatMirror, or an import interrupted by a pause, a rename or a crash, could be confirmed to WhatsApp and lost. Edits and deletions of waiting messages are applied too.
+- A contact who changes numbers keeps being archived. Only the author can change or delete a message here. Without its folder, an account stops and says so instead of starting an empty archive.
+- Only a login that the provider refuses is erased. Telegram logins ended on the phone are noticed. The Telegram import waits as long as Telegram asks and skips no conversation. The phone is asked only for the part of a WhatsApp conversation that is missing, and warnings leave after a clean pass.
+- Attachments are tried again by themselves, and one that fails or does not fit no longer holds the others. Added `attachments.retry` to ask for the failed ones a few at a time.
+- Telegram conversations whose owner forbids saving their content are skipped as a whole. Messages sent to a WhatsApp conversation with a timer disappear there as any other, and keep no copy here.
+- A refused message says why, and one that found no connection never leaves later by itself. Phone numbers may have spaces, dashes and parentheses, and the recipient is checked before writing. In the web interface, messages leave in the background, also over a slow line or across a restart of the service, and each conversation keeps its draft. **Send** works again in the terminal menu.
+- WhatsApp buttons, lists, polls, places, contacts and calls are saved as readable text. Names chosen by groups and people reach the list. Messages of the same second keep the order in which they were sent.
+- Tested with synthetic WhatsApp and Telegram servers that speak the real protocols. The cases cover waiting messages, interruptions in the middle of an import, refused and ended logins, long waits, wrong codes, expired files, lost answers and refused sends. The new tables are ignored by 1.4.0, so an update can be undone.

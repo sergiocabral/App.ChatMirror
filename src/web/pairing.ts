@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
-import { check, PublicError, safeError, type Pair } from '../core/model.ts';
+import { check, PublicError, safeError, target, type Pair } from '../core/model.ts';
 import type { Sessions } from '../core/sessions.ts';
 
 // Use the same encoder as the terminal, without ANSI escapes, a remote image or a URL containing the QR.
@@ -11,15 +11,9 @@ const QRCode = createRequire(import.meta.url)('qrcode-terminal/vendor/QRCode') a
 ) => { addData(content: string): void; make(): void; modules: boolean[][] };
 const fields = z.strictObject({
   account: z.string(),
-  phone: z
-    .string()
-    .regex(/^\+[1-9]\d{6,14}$/)
-    .optional(),
+  phone: z.string().max(64).transform(target).optional(),
   apiId: z.number().int().positive().optional(),
-  apiHash: z
-    .string()
-    .regex(/^[a-f0-9]{32}$/i)
-    .optional(),
+  apiHash: z.string().max(64).optional(),
   server: z.string().max(256).optional(),
   user: z.string().max(256).optional(),
   password: z.string().max(1024).optional(),
@@ -27,6 +21,8 @@ const fields = z.strictObject({
 type Step = {
   state: 'waiting' | 'connected' | 'error' | 'question' | 'code' | 'qr';
   text?: string;
+  // What the provider said before this question.
+  note?: string;
   matrix?: boolean[][];
   nonce?: string;
 };
@@ -34,33 +30,44 @@ type Pairing = {
   id: string;
   step: Step;
   answer?: ReturnType<typeof Promise.withResolvers<string>>;
-  cancel: () => Promise<void>;
+  abort: AbortController;
+  finished: Promise<void>;
   expiry?: NodeJS.Timeout;
 };
+const over = (job: Pairing) => ['connected', 'error'].includes(job.step.state);
 
 export class Pairings {
   private current?: Pairing;
-  start(s: Sessions, input: unknown) {
+  async start(s: Sessions, input: unknown) {
     const { account, ...login } = fields.parse(input);
     const a = s.s.account(account);
+    check(!s.clients.get(account)?.ready, 'Account already connected.');
     check(
-      !this.current || ['connected', 'error'].includes(this.current.step.state),
-      'Pairing already in progress. Finish or cancel it first.',
+      !login.phone || /^\+[1-9]\d{6,14}$/.test(login.phone),
+      'Enter the phone number with + and country code.',
     );
-    check(
-      !s.clients.has(account) && !s.stopping.has(account) && !s.retry.has(account) && !a.paused,
-      'Wait for the connection or resume this account.',
-    );
-    if (a.provider === 'telegram')
+    if (a.provider === 'telegram') {
       check(
-        login.apiId && login.apiHash && login.phone,
+        login.phone && login.apiId && login.apiHash,
         'Enter your Telegram API ID, API hash and phone number.',
       );
-    const job: Pairing = { id: randomUUID(), step: { state: 'waiting' }, cancel: async () => {} };
+      check(/^[a-f0-9]{32}$/i.test(login.apiHash), 'The API hash has 32 letters and digits.');
+    }
+    // The page of an earlier one may have been closed or reloaded.
+    await this.close();
+    const abort = new AbortController();
+    let note: string | undefined;
+    const job: Pairing = {
+      id: randomUUID(),
+      step: { state: 'waiting' },
+      abort,
+      finished: Promise.resolve(),
+    };
     this.current = job;
-    const active = () => this.current === job && !['connected', 'error'].includes(job.step.state);
+    const active = () => this.current === job && !over(job);
     const pair: Pair = {
       ...login,
+      signal: abort.signal,
       qr: (content) => {
         if (!active()) return;
         const qr = new QRCode(-1, 1);
@@ -69,32 +76,32 @@ export class Pairings {
         job.step = { state: 'qr', matrix: qr.modules };
       },
       show: (text) => {
-        if (active()) job.step = { state: 'code', text };
+        if (!active()) return;
+        // WhatsApp shows a code to type on the phone. Telegram comments on its next question.
+        if (a.provider === 'whatsapp') job.step = { state: 'code', text };
+        else note = text;
       },
       ask: async (text) => {
         check(active() && !job.answer, 'Pairing is no longer available.');
         job.answer = Promise.withResolvers<string>();
-        job.step = { state: 'question', text, nonce: randomUUID() };
+        job.step = { state: 'question', text, note, nonce: randomUUID() };
+        note = undefined;
         return job.answer.promise;
       },
-    };
-    const finished = s.connect(a, pair);
-    const entry = s.clients.get(account);
-    job.cancel = async () => {
-      if (entry && s.clients.get(account) === entry && !entry.ready) await s.stop(a, false);
     };
     const finish = (step: Step) => {
       if (!active()) return;
       job.answer?.reject(new PublicError('Pairing ended.'));
       job.answer = undefined;
       job.step = step;
-      job.cancel = async () => {};
     };
-    void finished.then(
-      () => {
-        if (entry?.ready && s.clients.get(account) === entry) finish({ state: 'connected' });
-        else finish({ state: 'error', text: 'Pairing interrupted.' });
-      },
+    job.finished = s.connect(a, pair).then(
+      () =>
+        finish(
+          s.clients.get(account)?.ready
+            ? { state: 'connected' }
+            : { state: 'error', text: 'Pairing interrupted.' },
+        ),
       (error) => finish({ state: 'error', text: safeError(error) }),
     );
     job.expiry = setTimeout(() => {
@@ -129,9 +136,9 @@ export class Pairings {
     if (!job) return;
     this.current = undefined;
     clearTimeout(job.expiry);
-    const closing = job.cancel();
+    if (over(job)) return;
+    job.abort.abort();
     job.answer?.reject(new PublicError('Pairing canceled.'));
-    job.step = { state: 'waiting' };
-    await closing;
+    await job.finished;
   }
 }

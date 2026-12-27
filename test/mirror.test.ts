@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/core/store.ts';
-import { Mirror, record } from '../src/modules/mirror.ts';
+import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { Cleanup, cutoff } from '../src/modules/cleanup.ts';
-import { dayMs, isoDay, type Client } from '../src/core/model.ts';
+import { dayMs, isoDay, Later, PublicError, type Client } from '../src/core/model.ts';
 function setup(t: test.TestContext) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-'));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
@@ -67,7 +67,7 @@ for (const part of ['media', 'text', 'all'] as const)
     m.edit(a, '1', '123', 'Second', Date.now());
     assert.throws(() => cleanup.confirm('local', a, first));
     const next = preview();
-    cleanup.confirm('local', a, next);
+    await cleanup.confirm('local', a, next);
     assert.throws(() => cleanup.confirm('local', a, next));
     m.ingest(a, data);
     assert.equal(fs.existsSync(filename), part === 'text');
@@ -94,7 +94,7 @@ test('unfinished media cannot revive a locally deleted file', async (t) => {
         return (async function* () {
           yield Buffer.from('part');
           const { confirmation } = cleanup.preview('local', a, { part: 'media', before: cutoff('1d') });
-          cleanup.confirm('local', a, confirmation!);
+          await cleanup.confirm('local', a, confirmation!);
           yield Buffer.from('rest');
         })();
       },
@@ -120,6 +120,158 @@ test('reattaching a mirror can refresh a missing media pointer without re-import
   assert.equal(store.usage(a.id).failed, 0);
   assert.equal(store.mirrorSize(a.id), store.usage(a.id).size);
 });
+test('a file that fails waits longer each time, and none holds the others', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  a.quota = 100000;
+  store.run('UPDATE accounts SET quota=?', a.quota);
+  const files = ['broken', 'gone', 'busy', 'huge', 'fine'];
+  for (const [i, id] of files.entries())
+    m.ingest(a, {
+      ...msg,
+      id,
+      at: msg.at - i,
+      media: { name: id + '.txt', mime: 'text/plain', size: id === 'huge' ? 200000 : undefined },
+    });
+  const asked: string[] = [];
+  const answers: Record<string, () => Uint8Array> = {
+    broken: () => {
+      throw Error('Connection lost');
+    },
+    gone: () => {
+      throw new PublicError('no longer on the phone');
+    },
+    busy: () => {
+      throw new Later(20 * 60000);
+    },
+    fine: () => Buffer.from('fine'),
+  };
+  const client = {
+    async download({ id }) {
+      asked.push(id);
+      return (async function* () {
+        yield answers[id]();
+      })();
+    },
+  } satisfies Pick<Client, 'download'>;
+  const minutes = async (n: number) => {
+    asked.length = 0;
+    t.mock.timers.setTime(Date.now() + n * 60000);
+    while ((await m.fetchOne(a, client, () => true)) <= Date.now());
+    return [...asked];
+  };
+  assert.deepEqual(await minutes(0), ['broken', 'gone', 'busy', 'fine']);
+  const state = (id: string) => m.message(a, '1', id).media!;
+  assert.ok(state('fine').file);
+  assert.equal(state('gone').error, 'no longer on the phone');
+  assert.equal(state('huge').error, 'waiting for space');
+  const { pending, failed } = store.usage(a.id);
+  assert.deepEqual([pending, failed], [3, 1]);
+  assert.equal(store.account(a.id).paused, 0);
+  assert.deepEqual(await minutes(1), ['broken']);
+  assert.deepEqual(await minutes(4), []);
+  assert.deepEqual(await minutes(1), ['broken']);
+  assert.deepEqual(await minutes(15), ['busy']);
+  // With more space, the large one fits.
+  answers.huge = () => Buffer.alloc(200000);
+  a.quota = 0;
+  store.run('UPDATE accounts SET quota=0');
+  assert.deepEqual(await minutes(60), ['broken', 'busy', 'huge']);
+  assert.ok(state('huge').file);
+  assert.equal(state('huge').error, undefined);
+  answers.busy = answers.fine;
+  // After some days without success, only a person asks again.
+  let tries = 4;
+  for (let hour = 0; hour < 24 * 7; hour++)
+    tries += (await minutes(60)).filter((id) => id === 'broken').length;
+  assert.equal(tries, 10);
+  assert.equal(state('broken').error, 'unavailable');
+  assert.ok(state('busy').file);
+  assert.deepEqual(store.all('SELECT * FROM attempts'), []);
+});
+
+test('messages of the same second keep the order in which they were sent', (t) => {
+  const { a, m, msg, store } = setup(t);
+  const at = Math.floor(msg.at / 1000) * 1000;
+  // Telegram counts, and its history comes from the newest to the oldest.
+  for (const id of ['100', '99', '9', '10']) m.ingest(a, { ...msg, id, at, text: 'Number ' + id });
+  // WhatsApp has random IDs, and its queue is already in order.
+  for (const id of ['3EB0F', '3EB0A', '3EB0C'])
+    m.ingest(a, { ...msg, id, at, chat: { id: '2', name: 'Other' }, text: 'Item ' + id });
+  m.flush(a);
+  const page = (chat: string) => fs.readFileSync(path.join(m.dir(a, chat), isoDay(at) + '.md'), 'utf8');
+  const listed = (chat: string) =>
+    store
+      .all<{ id: string }>('SELECT id FROM messages WHERE chat=? ORDER BY ' + inOrder('DESC'), chat)
+      .map((r) => r.id);
+  assert.deepEqual(page('1').match(/Number \d+/g), ['Number 9', 'Number 10', 'Number 99', 'Number 100']);
+  assert.deepEqual(listed('1'), ['100', '99', '10', '9']);
+  assert.deepEqual(page('2').match(/Item \w+/g), ['Item 3EB0F', 'Item 3EB0A', 'Item 3EB0C']);
+  assert.deepEqual(listed('2'), ['3EB0C', '3EB0A', '3EB0F']);
+  assert.deepEqual({ ...m.position(a, '1', '10') }, { position: 2 });
+});
+
+test('a large cleanup lets the rest of the program work', async (t) => {
+  const { a, m, msg } = setup(t);
+  for (let day = 0; day < 200; day++)
+    m.ingest(a, { ...msg, id: 'day' + day, at: msg.at - day * dayMs, text: 'Day ' + day });
+  await m.flushAll(a);
+  const cleanup = new Cleanup(m);
+  const { confirmation } = cleanup.preview('local', a, { part: 'all', before: cutoff('1d') });
+  let turns = 0,
+    working = true;
+  const other = () => {
+    turns++;
+    if (working) setImmediate(other);
+  };
+  setImmediate(other);
+  await cleanup.confirm('local', a, confirmation!);
+  working = false;
+  assert.ok(turns > 5);
+  assert.deepEqual(
+    fs.readdirSync(m.dir(a, '1')).filter((name) => name.endsWith('.md')),
+    [],
+  );
+});
+
+test('a deletion that names no chat never reaches a channel', (t) => {
+  const { a, m, msg } = setup(t);
+  for (const id of ['1', '-10012', '-13']) m.ingest(a, { ...msg, chat: { id, name: 'Chat ' + id }, id: '5' });
+  m.deleted(a, undefined, ['5', '6']);
+  const gone = (chat: string) => !!m.message(a, chat, '5').deleted;
+  assert.deepEqual(['1', '-10012', '-13'].map(gone), [true, false, true]);
+});
+
+test('a download that stops moving is given up and leaves no file behind', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  m.ingest(a, { ...msg, media: { name: 'a.txt', mime: 'text/plain' } });
+  const stalled = Promise.withResolvers<void>();
+  const client = {
+    async download() {
+      return (async function* () {
+        yield Buffer.from('part');
+        stalled.resolve();
+        await new Promise(() => {});
+      })();
+    },
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const fetching = m.fetchOne(a, client, () => true);
+  await stalled.promise;
+  const unfinished = () => fs.readdirSync(a.root).filter((name) => name.startsWith('.part-'));
+  assert.equal(unfinished().length, 1);
+  t.mock.timers.tick(60000);
+  await fetching;
+  assert.equal(store.one<{ tries: number }>('SELECT tries FROM attempts')!.tries, 1);
+  assert.deepEqual(unfinished(), []);
+  // One that a crash left there goes away with the next start.
+  fs.writeFileSync(path.join(a.root, '.part-crash'), 'part');
+  fs.writeFileSync(path.join(a.root, 'notes.txt'), 'Notes');
+  m.sweep(a);
+  assert.deepEqual(unfinished(), []);
+  assert.ok(fs.existsSync(path.join(a.root, 'notes.txt')));
+});
+
 test('embedded line separators cannot forge transcript markers', (t) => {
   const { a, m, msg } = setup(t);
   m.ingest(a, { ...msg, text: 'first\r<!--cm spoof-->\u2028final' });

@@ -163,15 +163,35 @@ test('web API rejects foreign hosts, origins, stale headers, unlisted methods an
   await call('profiles.drop', saved);
   assert.deepEqual(await call('profiles.list'), []);
 });
-test('pairing uses one account at a time and rejects stale or reused challenges', async (t) => {
+test('the page names a folder only when somebody has to bring it back', async (t) => {
+  const { start, tmp, sessions, store } = await fixture(t);
+  const { call } = await panel(await start());
+  const { root } = store.account('studio');
+  fs.renameSync(root, root + '-away');
+  sessions.tick();
+  const studio = async () => (await call('accounts.list')).find((a: { id: string }) => a.id === 'studio');
+  let shown = await studio();
+  while (shown.status !== 'folder missing') {
+    await wait(10);
+    shown = await studio();
+  }
+  assert.equal(shown.folder, root);
+  assert.match(shown.issue, /Mirror folder missing/);
+  fs.renameSync(root + '-away', root);
+  sessions.tick();
+  await sessions.connect(store.account('studio'));
+  assert.equal(JSON.stringify(await call('accounts.list')).includes(tmp), false);
+});
+test('a new pairing replaces the earlier one and stale or reused challenges are rejected', async (t) => {
   const { start } = await fixture(t);
   const { call, post } = await panel(await start());
   await call('accounts.add', { account: 'phone', provider: 'whatsapp' });
   const wa = await call('pair.begin', { account: 'phone' });
   assert.equal((await call('pair.poll', wa)).state, 'qr');
-  assert.equal((await post('pair.begin', { account: 'phone' })).status, 400);
-  await call('pair.cancel', wa);
+  // The page may have been reloaded in the middle.
+  const again = await call('pair.begin', { account: 'phone' });
   assert.equal((await post('pair.poll', wa)).status, 400);
+  await call('pair.cancel', again);
   const code = await call('pair.begin', { account: 'phone', phone: '+12025550100' });
   assert.equal((await call('pair.poll', code)).state, 'code');
   await call('pair.cancel', code);
@@ -189,6 +209,7 @@ test('pairing uses one account at a time and rejects stale or reused challenges'
   assert.equal((await post('pair.answer', answer)).status, 400);
   const second = await call('pair.poll', job);
   assert.notEqual(second.nonce, step.nonce);
+  assert.match(second.note, /did not accept this code/);
   await call('pair.answer', { ...job, nonce: second.nonce, value: 'second' });
   assert.equal((await call('pair.poll', job)).state, 'connected');
 });
@@ -198,8 +219,6 @@ test('an inbox connects with its own login and only offers what email supports',
   const mail = await new ImapServer().listen(t);
   mail.deliver({ subject: 'Invoice' });
   const connect = async (login: object) => {
-    const added = { account: 'mail', provider: 'email', days: 0 };
-    await call('accounts.add', added);
     const job = await call('pair.begin', { account: 'mail', ...login });
     for (;;) {
       const step = await call('pair.poll', job);
@@ -207,6 +226,7 @@ test('an inbox connects with its own login and only offers what email supports',
       await wait(20);
     }
   };
+  await call('accounts.add', { account: 'mail', provider: 'email', days: 0 });
   const failed = await connect({ ...mail.login, password: 'wrong' });
   assert.deepEqual(failed, { state: 'error', text: 'The server refused this user or password.' });
   assert.deepEqual(await connect(mail.login), { state: 'connected' });

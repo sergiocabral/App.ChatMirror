@@ -465,24 +465,20 @@ test('a cleanup of texts still keeps files, including the one that a long text t
 });
 
 test('a login is saved only when it works, and a refused one waits for a person', async (t) => {
-  const { mail, connect, store, sessions, account, until } = await fixture(t);
+  const { mail, connect, sessions, account, until } = await fixture(t);
   const file = path.join(sessionDir('inbox'), 'login.json');
-  const add = () => store.add('inbox', 'email', undefined, 0, 0);
   await assert.rejects(connect({ ...mail.login, server: 'not a server' }), /Enter an IMAP server/);
-  add();
   await assert.rejects(connect({ ...mail.login, password: 'wrong' }), /refused this user or password/);
   assert.ok(!fs.existsSync(file));
-  assert.equal(store.accounts().length, 0);
-  add();
+  // The account stays, so only the login has to be typed again.
+  assert.equal(sessions.status(account()).status, 'login required');
   mail.refusal = '[UNAVAILABLE] Too many logins';
   await assert.rejects(connect(), /server is busy/);
   mail.refusal = undefined;
   const other = await new ImapServer({ trusted: false }).listen(t);
-  add();
   await assert.rejects(connect(other.login), /valid certificate/);
   assert.equal(other.logins, 0);
 
-  add();
   await connect();
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.equal(account().identity, 'inbox@example.com');
@@ -492,6 +488,15 @@ test('a login is saved only when it works, and a refused one waits for a person'
   await until(() => sessions.states.get('inbox') === 'retrying');
   await assert.rejects(sessions.connect(account()));
   assert.equal(sessions.states.get('inbox'), 'retrying');
+  // Nobody loses a working login by typing another one wrong.
+  await assert.rejects(connect({ ...mail.login, password: 'wrong' }), /refused|busy/);
+  assert.equal(sessions.states.get('inbox'), 'retrying');
+  // Nor by typing the one of another mailbox.
+  const saved = fs.readFileSync(file, 'utf8');
+  const second = await new ImapServer().listen(t);
+  second.user = 'other@example.com';
+  await assert.rejects(connect({ ...second.login, user: second.user }), /Identity differs/);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
   // The password changed. Trying again could block the address of this machine.
   mail.refusal = undefined;
   mail.password = 'another secret';

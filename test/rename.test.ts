@@ -90,7 +90,7 @@ async function fixture(t: test.TestContext, provider: 'whatsapp' | 'telegram' = 
 
 for (const provider of ['whatsapp', 'telegram'] as const) {
   test(
-    provider + ' waits for import and provider, preserves login, flushes pages and restarts history',
+    provider + ' waits for import and provider, preserves login and pages, and restarts history',
     async (t) => {
       const { store, sessions, api, events, hooks, options, oldHistory, stopped, a, rename, confirmation } =
         await fixture(t, provider);
@@ -115,10 +115,13 @@ for (const provider of ['whatsapp', 'telegram'] as const) {
       const next = store.account(newAlias);
       assert.equal(next.since, a.since);
       assert.equal(next.identity, a.identity);
-      assert.equal(next.gap, 'partial');
+      // The import under the new alias ended well, so its warning is over.
+      assert.equal(next.gap, '');
       assert.equal(store.usage(newAlias).failed, 1);
       assert.equal(store.usage(newAlias).messages, 1);
       assert.ok(store.one('SELECT 1 FROM requests WHERE account=?', newAlias));
+      // A page that was still waiting follows the account.
+      sessions.tick();
       assert.equal(store.one('SELECT 1 FROM pages WHERE dirty=1'), undefined);
       assert.ok(fs.readdirSync(next.root, { recursive: true }).some((p) => String(p).endsWith('.md')));
       assert.equal(fs.readFileSync(path.join(sessionDir(newAlias), 'login'), 'utf8'), 'saved');
@@ -136,7 +139,7 @@ for (const provider of ['whatsapp', 'telegram'] as const) {
       hooks[0].stopped(true);
       await assert.rejects(hooks[0].receive({ ...message, id: 'late' }), /paused/);
       assert.equal(store.usage(account).messages, 0);
-      assert.equal(store.account(newAlias).gap, 'partial');
+      assert.equal(store.account(newAlias).gap, '');
       assert.equal(store.account(account).gap, '');
       assert.deepEqual(store.all('PRAGMA foreign_key_check'), []);
     },
@@ -155,7 +158,7 @@ test('preview alone leaves history running and consent cannot outlive a change i
   assert.equal(store.account(account).id, account);
   const idle = await rename();
   assert.equal(idle.interruptHistory, false);
-  sessions.sync(a, sessions.clients.get(account)!, a.since);
+  sessions.sync(a, sessions.clients.get(account)!);
   await assert.rejects(rename(idle.confirmation), /Preview changed/);
 });
 
