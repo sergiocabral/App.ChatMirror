@@ -1405,6 +1405,7 @@ test('a search finds people and words, and a conversation goes on from there', a
   const search = page.getByLabel('Search', { exact: true });
   hooks.studio!.edit('room-2', 'm0', 'Reunião às três', Date.now());
   await chats('studio');
+  await contact('Sam Rivera').waitFor();
   await search.fill('maya');
   await page.locator('.contact').nth(1).waitFor({ state: 'detached' });
   await search.fill('reuniao AS');
