@@ -2,7 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../core/store.ts';
-import { clean, type Account, type Chat, type RecordData } from '../core/model.ts';
+import {
+  clean,
+  type Account,
+  type Chat,
+  type Reaction,
+  type Reactor,
+  type RecordData,
+} from '../core/model.ts';
 import { folderName, hash, sessionDir } from '../core/disk.ts';
 import { access, allowedChats, profiles } from '../core/access.ts';
 
@@ -15,6 +22,44 @@ export function pairOf(one: string, other: string): Pair | undefined {
 export function displayName(value: string) {
   const name = clean(value).trim();
   return direct.test(name) || !/\p{L}/u.test(name) ? '' : name;
+}
+// The past often tells only the address of a person. Show the name or the number that the archive knows, unless
+// it belongs to a conversation that this reader may not see.
+export function named(s: Store, a: Account, allowed?: string[]) {
+  const known = new Map<string, string>();
+  const name = (id: string) => {
+    let found = known.get(id);
+    if (found === undefined) {
+      const person = canonical(s, a, id);
+      const chat =
+        !allowed || allowed.includes(person)
+          ? s.one<{ name: string; phone: string | null }>(
+              'SELECT name,phone FROM chats WHERE account=? AND chat=?',
+              a.id,
+              person,
+            )
+          : undefined;
+      found = displayName(chat?.name ?? '') || (chat?.phone ? '+' + chat.phone : '');
+      known.set(id, found);
+    }
+    return found;
+  };
+  const actor = (r: Reactor) => (r.name || r.id === 'me' ? r : { ...r, name: name(r.id) || undefined });
+  const group = (g: Reaction) => ({ ...g, actors: g.actors.map(actor) });
+  return (m: RecordData): RecordData => {
+    const { mine, from, senderId, chat } = m;
+    const lost = !mine && from === chat.id && chat.id.endsWith('@g.us');
+    // Anyone can take the address of somebody else for a name.
+    const author = senderId ?? (from === chat.id ? from : '');
+    return {
+      ...m,
+      from: lost ? 'Unknown' : mine || displayName(from) ? from : name(author) || from,
+      reactions: m.reactions?.map(group),
+      reactionHistory: m.reactionHistory?.map((e) =>
+        e.type === 'actor' ? { ...e, actor: actor(e.actor) } : { ...e, reactions: e.reactions.map(group) },
+      ),
+    };
+  };
 }
 export function address(pair: Pair, names: string[]): Chat {
   return {

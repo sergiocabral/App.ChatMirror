@@ -8,7 +8,7 @@ import { check, safeError, type Account, type Chat } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
 import { address, direct, migrateReceipts, pairFor, verifiedTitle, type Pair } from './addresses.ts';
 import { readArchive, writeArchive, type Item } from './archive.ts';
-import { inOrder, type Row, type Room } from './mirror.ts';
+import { inOrder, Mirror, type Row, type Room } from './mirror.ts';
 
 // Only read the provider's address index. The phone and LID must each
 // independently resolve back to the other in this particular session.
@@ -104,7 +104,8 @@ function stage(s: Store, a: Account, changes: Batch[], oldBytes: number) {
             r.bytes,
             r.revision + 1,
           );
-        for (const p of pages) s.run('INSERT INTO pages VALUES(?,?,?,0,?)', a.id, chat.id, p.day, p.size);
+        // The names of people come last, once the new index knows them.
+        for (const p of pages) s.run('INSERT INTO pages VALUES(?,?,?,1,?)', a.id, chat.id, p.day, p.size);
         migrateReceipts(s, a, pair);
       }
       check(!s.one('PRAGMA foreign_key_check'), 'Invalid references after migration.');
@@ -117,12 +118,14 @@ function stage(s: Store, a: Account, changes: Batch[], oldBytes: number) {
 export function consolidate(s: Store, a: Account, confirmation?: string) {
   check(a.provider === 'whatsapp' && a.active !== -1 && a.identity, 'Select an indexed WhatsApp account.');
   checkDirectory(a.root);
-  const manifest = JSON.parse(fs.readFileSync(filePath(a.root, '.chatmirror.json'), 'utf8'));
+  const manifest = JSON.parse(fs.readFileSync(filePath(a.root, '.chatmirror.json', true), 'utf8'));
   check(manifest.account === hash(a.provider + '-' + a.identity), 'Archive identity mismatch.');
+  // After an upgrade, every page waits for the names of people.
+  const mirror = new Mirror(s);
+  mirror.flush(a, -1);
   check(
-    !s.one('SELECT 1 FROM pages WHERE account=? AND dirty=1', a.id) &&
-      !s.one('SELECT 1 FROM garbage WHERE account=?', a.id),
-    'Flush pending mirror writes first.',
+    !s.one('SELECT 1 FROM pages WHERE account=? AND dirty=1', a.id),
+    'The pages could not be written. Check the free space and the quota.',
   );
   const changes: Batch[] = [];
   const conflicts: { reference: string; reason: string }[] = [];
@@ -256,5 +259,6 @@ export function consolidate(s: Store, a: Account, confirmation?: string) {
   );
   s.run('DELETE FROM consolidation_preview WHERE account=?', a.id);
   stage(s, a, changes, oldBytes);
+  mirror.flush(a, -1);
   return { ...report, confirmation: undefined, applied: true };
 }

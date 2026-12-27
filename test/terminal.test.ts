@@ -202,8 +202,11 @@ test('account blocks group wrapped warnings and distinguish import from attachme
     quota: 0,
     size: 0,
     messages: 11,
-    pending: 0,
+    pending: 9,
+    waitingForSpace: 0,
+    waitingForPhone: 7,
     failed: 0,
+    gone: 2,
   };
   for (const columns of [40, 80]) {
     const alias = 'a'.repeat(48);
@@ -214,10 +217,14 @@ test('account blocks group wrapped warnings and distinguish import from attachme
       accountBlock({ ...row, status: 'connected', issue: warning }, columns),
     ];
     assert.match(blocks[0], /connecting/);
+    assert.match(
+      blocks[0].replace(/\s+/g, ' '),
+      /9 pending, 7 of them wait for the phone, 0 failed, 2 no longer available/,
+    );
     assert.ok(!blocks[0].includes('Warning'));
     assert.ok(blocks[1].startsWith(alias + '\n'));
     assert.match(blocks[1], /importing/);
-    assert.match(blocks[2], /idle[\s\S]+0 pending, 0 failed[\s\S]+Warning/);
+    assert.match(blocks[2], /idle[\s\S]+9 pending[\s\S]+Warning/);
     for (const block of blocks)
       for (const line of block.split('\n').slice(1)) {
         assert.ok(line.startsWith('  ') && line.length <= columns);

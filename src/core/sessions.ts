@@ -339,7 +339,10 @@ export class Sessions {
       a.id,
     );
     // A person who asks for more also asks again for what the provider did not have before.
-    if (days !== undefined) this.s.run('DELETE FROM history WHERE account=?', a.id);
+    if (days !== undefined) {
+      this.s.run('DELETE FROM history WHERE account=?', a.id);
+      this.s.askAuthors(a.id);
+    }
     this.refetch(a);
     this.s.run('DELETE FROM attempts WHERE account=?', a.id);
     const fresh = this.s.account(a.id);
@@ -348,17 +351,27 @@ export class Sessions {
       this.sync(fresh, r);
     } else void this.connect(fresh).catch(() => {});
   }
-  // Ask again for the newest attachments that failed. A single one does not wait for its next try either.
+  // Ask again for the newest attachments that failed. A single one goes before the others, even if it was
+  // waiting for its next try or nobody had it.
   refetch(a: Account, chat: string | null = null, message: string | null = null, limit = -1) {
-    const { changes } = this.s.run(
+    let { changes } = this.s.run(
       `UPDATE messages SET download='pending' WHERE rowid IN (SELECT rowid FROM messages
- WHERE account=? AND download='failed' AND chat=coalesce(?,chat) AND id=coalesce(?,id) ORDER BY at DESC LIMIT ?)`,
+ WHERE account=? AND (download='failed' OR (download='gone' AND ? IS NOT NULL))
+ AND chat=coalesce(?,chat) AND id=coalesce(?,id) ORDER BY at DESC LIMIT ?)`,
       a.id,
+      message,
       chat,
       message,
       limit,
     );
-    if (message) this.s.run('DELETE FROM attempts WHERE account=? AND chat=? AND id=?', a.id, chat, message);
+    if (message)
+      ({ changes } = this.s.run(
+        `INSERT OR REPLACE INTO attempts SELECT account,chat,id,-1,0 FROM messages
+ WHERE account=? AND chat=? AND id=? AND download='pending'`,
+        a.id,
+        chat,
+        message,
+      ));
     this.wake(a.id);
     return changes;
   }
@@ -573,7 +586,7 @@ export class Sessions {
           .all<Row>(
             // The data comes from the row of the only min().
             `SELECT m.data,min(m.at) first FROM messages m LEFT JOIN history h USING(account,chat)
- WHERE m.account=? AND coalesce(h.since,9e15)>? GROUP BY m.chat HAVING first>? ORDER BY
+ WHERE m.account=? AND coalesce(h.since,9e15)>? AND m.at>=coalesce(h.since,0) GROUP BY m.chat HAVING first>? ORDER BY
  (SELECT at FROM messages n WHERE n.account=m.account AND n.chat=m.chat ORDER BY at DESC LIMIT 1) DESC`,
             a.id,
             since,

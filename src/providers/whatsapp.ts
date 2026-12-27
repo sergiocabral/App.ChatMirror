@@ -29,7 +29,9 @@ import {
   check,
   clean,
   inTime,
+  Gone,
   Later,
+  NoAnswer,
   PublicError,
   Refused,
   Uncertain,
@@ -130,6 +132,12 @@ export function whatsappMessage(raw: WAMessage, temporary = false): Message | un
   }
   return m;
 }
+// In the history, some phones name the author of a group message outside its key. The phone needs it there to
+// find a file again.
+const signed = (raw: WAMessage): WAMessage =>
+  raw.participant && !raw.key?.participant
+    ? { ...raw, key: { ...raw.key, participant: raw.participant } }
+    : raw;
 // The phone's history brings an edited message inside its last edit.
 function edited(raw: WAMessage): Message | undefined {
   const change = (raw.message?.editedMessage?.message ?? raw.message)?.protocolMessage;
@@ -260,9 +268,13 @@ export class WhatsApp implements Client {
   private patience = patience.least;
   // Whether somebody was waiting for this answer.
   private answered?: (page: History) => boolean;
-  // Attachments that WhatsApp no longer has, and when the phone may be asked for the next one.
-  private expired = new Set<string>();
+  // Attachments that WhatsApp no longer has, each with its turn at the phone, when the phone was asked and an
+  // answer that came late.
+  private expired = new Map<string, { turn: number; asked: number; tries: number; late?: WAMessage }>();
+  private phoneAnswers = true;
+  // The next free turn and the last one that was used.
   private phoneFree = 0;
+  private phoneTurn = 0;
   constructor(dir: string, hooks: Hooks, all = false) {
     this.dir = dir;
     this.hooks = hooks;
@@ -380,7 +392,8 @@ export class WhatsApp implements Client {
     }
   }
   private takeHistory(data: History) {
-    const { messages, contacts, chats, syncType, peerDataRequestSessionId: request } = data;
+    const { contacts, chats, syncType, peerDataRequestSessionId: request } = data;
+    const messages = data.messages.map(signed);
     this.takeTimers(chats);
     const temporary = new Set(chats.filter((c) => c.ephemeralExpiration).map((c) => c.id));
     this.keep([
@@ -592,7 +605,9 @@ export class WhatsApp implements Client {
     if (page) return page;
     const known = this.hooks.recent();
     if (!known || !(await this.older(key(known), known.at, true)))
-      throw new PublicError('Older messages are only on the phone, which did not answer.');
+      throw new PublicError(
+        'Older messages are only on the phone, which did not answer. Keep it online, with WhatsApp open.',
+      );
     return this.older(from, at);
   }
   async history(since: number) {
@@ -687,37 +702,86 @@ export class WhatsApp implements Client {
     if (answer.attrs.error) throw new Refused(refusal(answer.attrs.error));
     return sent;
   }
-  // WhatsApp keeps files for some weeks. After that only the phone can send one again.
-  private async renew(raw: WAMessage): Promise<WAMessage> {
-    const id = raw.key.id!;
-    this.expired.add(id);
-    const busy = this.phoneFree - Date.now(),
-      minute = 60 * this.second;
-    if (busy > 0) throw new Later(Math.max(busy, minute));
-    this.phoneFree = Date.now() + 10 * this.second;
+  // WhatsApp keeps files for some weeks. After that only the phone can send one again, one at a time.
+  private async renew(raw: WAMessage, tries: number): Promise<WAMessage> {
+    const { id, remoteJid, fromMe, participant } = raw.key,
+      now = Date.now(),
+      minute = 60 * this.second,
+      gap = 10 * this.second,
+      waiting = 'waiting for the phone';
+    // The phone finds a message of a group by its author.
+    check(!remoteJid!.endsWith('@g.us') || fromMe || participant, 'its author is not known yet');
+    const mine = this.expired.get(id!) ?? { turn: 0, asked: 0, tries };
+    this.expired.set(id!, mine);
+    mine.tries = tries;
+    if (mine.late) {
+      this.expired.delete(id!);
+      return mine.late;
+    }
+    // It may still be sending this one.
+    if (now - mine.asked < 10 * minute) throw new Later(minute, waiting);
+    if (tries < 0) mine.turn = now;
+    else if (now - mine.turn > gap / 2) {
+      // Who misses a turn takes the next free one. Who was ignored before lets the others go first.
+      if (tries && [...this.expired.values()].some((other) => !other.tries && other.turn > now))
+        throw new Later(Math.max(this.phoneFree - now, 10 * minute), waiting);
+      mine.turn = Math.max(now, this.phoneFree);
+      this.phoneFree = mine.turn + gap;
+    }
+    const turn = Math.max(mine.turn, this.phoneTurn + gap);
+    if (turn > now) throw new Later(turn - now, waiting);
+    this.phoneTurn = turn;
+    this.phoneFree = Math.max(this.phoneFree, turn + gap);
+    mine.turn = 0;
+    mine.asked = now;
+    const answer = this.socket!.updateMediaMessage(raw);
+    // The phone answers after it sent the file, which may take longer than anyone waits here.
+    void answer.then(
+      (fresh) => {
+        mine.late = fresh;
+        this.phoneAnswers = true;
+      },
+      () => {},
+    );
     try {
-      const fresh = await inTime(this.socket!.updateMediaMessage(raw), 30 * this.second);
-      check(fresh, 'silence');
-      this.expired.delete(id);
+      const fresh = await inTime(answer, 30 * this.second);
+      this.expired.delete(id!);
       return fresh;
     } catch (error) {
-      const code = (error as { output?: { statusCode?: number } }).output?.statusCode;
-      if (code === 404) throw new PublicError('no longer on the phone');
-      if (code) throw error;
-      this.phoneFree = Date.now() + 10 * minute;
-      throw new Later(10 * minute);
+      const { message, output } = error as { message: string; output?: object };
+      if (output) {
+        this.expired.delete(id!);
+        const reason = /re-upload.*\((.*)\)/.exec(message)?.[1];
+        if (!reason) throw error;
+        this.phoneAnswers = true;
+        // An error comes by its name or its number.
+        if (['NOT_FOUND', '2'].includes(reason)) throw new Gone('no longer on the phone');
+        throw new PublicError('the phone could not send it (' + reason + ')');
+      }
+      // One silence is about the file. Another right after it is about the phone, and then the line stops for
+      // ten minutes.
+      if (!this.phoneAnswers) {
+        const line = [...this.expired.values()].filter((other) => other.turn > Date.now());
+        const next = Math.min(this.phoneFree, ...line.map((other) => other.turn));
+        const delay = Math.max(Date.now() + 10 * minute - next, 0);
+        for (const other of line) other.turn += delay;
+        this.phoneFree += delay;
+      }
+      this.phoneAnswers = false;
+      throw new NoAnswer('the phone did not answer', waiting);
     }
   }
-  async download(m: Message) {
-    check(m.pointer, 'unavailable');
-    const saved = proto.WebMessageInfo.decode(Buffer.from(m.pointer, 'base64'));
-    check(saved.key, 'unavailable');
+  async download(m: Message, tries = 0) {
+    const saved = m.pointer && proto.WebMessageInfo.decode(Buffer.from(m.pointer, 'base64'));
+    if (!saved || !saved.key) throw new Gone('unavailable');
     const raw = { ...saved, key: saved.key };
+    const sent = this.expired.has(raw.key.id!) && (await this.renew(raw, tries));
     return downloadMediaMessage(
-      this.expired.has(raw.key.id!) ? await this.renew(raw) : raw,
+      sent || raw,
       'stream',
       {},
-      { logger, reuploadRequest: (message) => this.renew(message) },
+      // A file that is missing right after the phone sent it is a failure like any other.
+      sent ? undefined : { logger, reuploadRequest: (message) => this.renew(message, tries) },
     );
   }
   async close(logout: boolean) {

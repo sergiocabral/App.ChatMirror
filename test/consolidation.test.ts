@@ -47,6 +47,8 @@ function fixture(t: test.TestContext) {
   const a = s.account(account),
     m = new Mirror(s);
   m.verify(a, true);
+  // There may be a backup made of links.
+  fs.linkSync(path.join(a.root, '.chatmirror.json'), path.join(tmp, 'backup.json'));
   fs.mkdirSync(sessionDir(a.id));
   const db = new DatabaseSync(path.join(sessionDir(a.id), 'auth.sqlite'));
   db.exec('CREATE TABLE signal_keys(type TEXT,id TEXT,value TEXT)');
@@ -65,7 +67,7 @@ function fixture(t: test.TestContext) {
 
 test('migration rebuilds verified singles and pairs, media, history, receipts and restrictions', async (t) => {
   const { m, s, a } = fixture(t);
-  m.ingest(a, msg(phone, 'later', 3000));
+  m.ingest(a, { ...msg(phone, 'later', 3000), from: phone });
   m.edit(a, phone, 'later', 'edited', at + 4000);
   m.react(a, phone, 'later', { type: 'actor', actor: { id: phone }, observedAt: at + 5000, emoji: '👍' });
   m.ingest(a, {
@@ -86,7 +88,7 @@ test('migration rebuilds verified singles and pairs, media, history, receipts an
   m.ingest(a, msg('222@lid', 'only'));
   m.ingest(a, msg('333@lid', 'unverified'));
   m.ingest(a, msg('111@g.us', 'group'));
-  m.flush(a, -1);
+  // Nobody has to write the pages first.
   s.run(
     "INSERT INTO requests VALUES(?, 'request','signature','accepted',?)",
     account,
@@ -112,7 +114,9 @@ test('migration rebuilds verified singles and pairs, media, history, receipts an
   assert.match(path.basename(dir), /^Example - 12025550123-[a-f0-9]{10}$/);
   assert.match(path.basename(m.dir(a, '222@lid')), /^12025550124-[a-f0-9]{10}$/);
   const chat = JSON.parse(fs.readFileSync(filePath(dir, 'contact.json'), 'utf8'));
-  const page = parsePage(fs.readFileSync(filePath(dir, isoDay(at) + '.md'), 'utf8'), chat, isoDay(at));
+  const text = fs.readFileSync(filePath(dir, isoDay(at) + '.md'), 'utf8');
+  assert.equal(text.match(/^## .* UTC — Example$/gm)?.length, 3);
+  const page = parsePage(text, chat, isoDay(at));
   assert.deepEqual(
     page.map((x) => x.id),
     ['first', 'media', 'later'],

@@ -53,3 +53,16 @@
 - A refused message says why, and one that found no connection never leaves later by itself. Phone numbers may have spaces, dashes and parentheses, and the recipient is checked before writing. In the web interface, messages leave in the background, also over a slow line or across a restart of the service, and each conversation keeps its draft. **Send** works again in the terminal menu.
 - WhatsApp buttons, lists, polls, places, contacts and calls are saved as readable text. Names chosen by groups and people reach the list. Messages of the same second keep the order in which they were sent.
 - Tested with synthetic WhatsApp and Telegram servers that speak the real protocols. The cases cover waiting messages, interruptions in the middle of an import, refused and ended logins, long waits, wrong codes, expired files, lost answers and refused sends. The new tables are ignored by 1.4.0, so an update can be undone.
+
+## 1.6.0
+
+- Reworked the flows of the [web interface](./web.md) and kept its look. Each account card says what is happening and brings the button that solves it. **Manage** goes from everyday to advanced, with the space limit in GB and older messages by period.
+- The list shows the last message of each conversation and how many arrived since the last visit of the browser. Nothing is marked as read at the provider. One search finds people and messages and marks the words it found.
+- Search ignores accents and capitals and finds file names, also in the terminal, CLI, RPC and MCP. Names match with their words in any order, and an exact name comes first.
+- Photos, audio and video show inside the conversation. An update changes only what is new, so it does not close a photo, stop audio, clear a selection or move the text being read. An idle page only asks whether something changed.
+- The Back button of the browser returns to the screen before, one dialog at a time. Dialogs start on the first field, Enter confirms and Back finds everything as it was typed. A click or a key still pressed from the step before never answers a question. On a touch screen, Return breaks the line and every control has room for a finger.
+- Access profiles choose accounts and conversations from lists, instead of typed IDs.
+- The imported history of WhatsApp groups now tells who wrote each message. It came without the author before, which also kept the phone from sending old files of groups. The first start asks for those groups once more. Names take the place of addresses in groups and reactions, on every screen and in the pages.
+- Old WhatsApp files are asked from the phone one every ten seconds, in a queue that does not hold the others. The reason of a failure stays with the file. A file that a person asks for goes first. A file that the phone no longer has leaves the queue for good, and a phone that does not answer is left alone for a while.
+- Files no longer take the last space of the disk or of the quota. Before, one group with many large files could fill the disk, and then every account paused. Files now stop 256 MiB earlier and messages go on. A file above 20 MiB also waits while smaller ones still need the space.
+- Tested in Chromium at desktop and phone sizes with fake providers, including keyboard use, reloads, dropped connections and updates in the middle of reading, writing and choosing.

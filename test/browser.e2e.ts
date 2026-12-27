@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { chromium, type BrowserContextOptions, type Page, type Route } from 'playwright';
-import { access } from '../src/core/access.ts';
+import { access, profiles, setProfile } from '../src/core/access.ts';
 import { observe } from '../src/modules/addresses.ts';
 import { ImapServer } from './imap-fixture.ts';
+import { until } from './until.ts';
 import { fixture } from './web-fixture.ts';
 
+const phone = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true };
 async function open(t: TestContext, options: BrowserContextOptions = {}) {
   const service = await fixture(t);
   const browser = await chromium.launch();
@@ -15,111 +17,141 @@ async function open(t: TestContext, options: BrowserContextOptions = {}) {
   page.setDefaultTimeout(10000);
   const errors: string[] = [];
   page.on('pageerror', (err) => errors.push(err.message));
+  page.on('console', (msg) => {
+    if (msg.type() === 'error' && !msg.text().includes('Failed to load resource')) errors.push(msg.text());
+  });
   const url = await service.start();
   await page.goto(url);
   const card = (id: string) =>
     page.locator('.account').filter({ has: page.locator('.alias').getByText(id, { exact: true }) });
   await card('studio').waitFor();
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
   const contact = (name: string) => page.locator('.contact').filter({ hasText: name }).first();
   return {
     ...service,
     page,
     url,
     errors,
+    click,
     card,
     contact,
-    click: (name: string) => page.getByRole('button', { name, exact: true }).first().click(),
+    bubbles: page.locator('.feed .bubble'),
     box: page.getByLabel('Message', { exact: true }),
     dialog: page.locator('dialog'),
     toast: page.locator('#toast'),
+    // The account whose chats are open.
+    selected: page.getByLabel('Account', { exact: true }).locator('option:checked'),
     chats: async (id: string, name?: string) => {
       await card(id).getByText('Open chats').click();
       if (name) await contact(name).click();
     },
-    left: (text: string) => page.locator('.bubble.mine:not(.leaving, .stuck)').filter({ hasText: text }),
     attach: (name: string, buffer = Buffer.from('Notes')) =>
       page.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/plain', buffer }),
+    left: (text: string) => page.locator('.bubble.mine:not(.leaving, .stuck)').filter({ hasText: text }),
+    fits: async () =>
+      assert.ok(
+        await page.evaluate(
+          () =>
+            document.documentElement.scrollWidth <= innerWidth &&
+            document.body.scrollHeight <= innerHeight + 1,
+        ),
+      ),
   };
 }
 // What the page asks from the service passes through here, one operation at a time.
 const intercept = (page: Page, op: string, act: (route: Route) => Promise<void>) =>
   page.route('**/api', (route) => (route.request().postDataJSON().op === op ? act(route) : route.fallback()));
+// Keeps the next answer to this operation on its way, until the test lets it arrive.
+async function hold(page: Page, op: string) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  let first = true;
+  await intercept(page, op, async (route) => {
+    if (!first) return route.fallback();
+    first = false;
+    const response = await route.fetch();
+    await promise;
+    await route.fulfill({ response });
+  });
+  return async () => {
+    const answer = page.waitForResponse((r) => r.request().postDataJSON()?.op === op);
+    resolve();
+    await (await answer).finished();
+    await page.waitForTimeout(100);
+  };
+}
+// Loses the next answers to these operations.
+async function lose(page: Page, ...ops: string[]) {
+  for (const op of ops) {
+    let first = true;
+    await intercept(page, op, (route) => {
+      if (!first) return route.fallback();
+      first = false;
+      return route.abort();
+    });
+  }
+}
+// After this, the page knows what the service knew when it began. It asks when the person comes back to it.
+async function round(page: Page) {
+  const asked = page.waitForRequest((r) => r.postDataJSON()?.op === 'overview');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await (await (await asked).response())!.finished();
+  await page.waitForTimeout(100);
+}
+const minutes = (n: number) => Date.now() + n * 60000;
+const incoming = (id: string, text: string, more: object = {}) => ({
+  chat: { id: 'room-3', name: 'Maya Chen', kind: 'direct' },
+  id,
+  at: Date.now(),
+  text,
+  from: 'Maya',
+  mine: false,
+  ...more,
+});
 
 test('local owner can browse, manage and send from the selected account, including on mobile', async (t) => {
-  const { start, store, sent, hooks } = await fixture(t);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1180, height: 760 }, colorScheme: 'light' });
-  page.setDefaultTimeout(10000);
-  const errors: string[] = [];
-  page.on('pageerror', (err) => errors.push(err.message));
-  page.on('console', (msg) => {
-    if (msg.type() === 'error' && !msg.text().includes('Failed to load resource')) errors.push(msg.text());
-  });
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
-  const box = page.getByLabel('Message', { exact: true });
-  const dialog = page.locator('dialog');
-  const maya = page.locator('.contact').filter({ hasText: 'Maya Chen' }).first();
-  const archived = (text: string) =>
-    page.locator('.bubble.mine:not(.leaving, .stuck)').filter({ hasText: text });
-  const fits = async () =>
-    assert.ok(
-      await page.evaluate(
-        () =>
-          document.documentElement.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight + 1,
-      ),
-    );
-  await page.goto(await start());
-  await page.locator('.account').nth(3).waitFor();
-  await page.locator('.account').filter({ hasText: 'studio' }).getByText('Open chats').click();
-  await maya.click();
-  await page.locator('.bubble').nth(49).waitFor();
+  const { page, click, card, contact, bubbles, box, dialog, toast, chats, left, fits, ...rest } =
+    await open(t);
+  const { store, sent, hooks, errors } = rest;
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
   await fits();
-  assert.equal(await page.locator('.bubble').count(), 50);
-  assert.equal(await page.locator('.bubble img').count(), 0);
-  await click('View');
-  await page.waitForFunction(() => document.querySelector<HTMLImageElement>('.preview')?.naturalWidth === 1);
+  assert.equal(await bubbles.filter({ hasText: 'onerror' }).locator('img').count(), 0);
+  // Photos show by themselves, and open whole.
+  await page.waitForFunction(() => document.querySelector<HTMLImageElement>('.photo')?.naturalWidth === 1);
+  await click('Open preview.png');
+  await page.waitForFunction(() => document.querySelector<HTMLImageElement>('.full')?.naturalWidth === 1);
   const download = page.waitForEvent('download');
-  await click('Download preview.png');
+  await click('Download');
   assert.equal((await download).suggestedFilename(), 'preview.png');
+  await click('Close');
   await click('Message details');
   await dialog.getByText('Reaction history').waitFor();
   await click('Close');
   await click('Load older messages');
-  await page.locator('.bubble').nth(54).waitFor();
-  await click('Messages');
-  await page.getByLabel('Search', { exact: true }).fill('Archive needle');
-  await maya.click();
-  await page.locator('.match').getByText('Archive needle').waitFor();
-  await click('Recent');
-  await maya.click();
-  await page.locator('.bubble').last().getByText('See you at 10 tomorrow!').waitFor();
-  await page.locator('.bubble').last().getByRole('button', { name: 'Reply' }).click();
+  await bubbles.nth(54).waitFor();
+  await bubbles.last().getByRole('button', { name: 'Reply' }).click();
   await box.fill('line one');
   await box.press('Shift+Enter');
   await box.pressSequentially('line two');
   await box.press('Enter');
-  await archived('line two').waitFor();
+  await left('line two').getByText('See you at 10 tomorrow!').waitFor();
   assert.equal(sent[0]?.text, 'line one\nline two');
   assert.equal(sent[0]?.reply?.id, 'm54');
   assert.equal(sent[0]?.account, 'studio');
   await page.getByLabel('Account', { exact: true }).selectOption('personal');
-  await maya.click();
-  await page
-    .locator('.thread-head')
-    .getByText(/personal/)
-    .waitFor();
-  await page.locator('.bubble').nth(49).waitFor();
+  await contact('Maya Chen').click();
+  await page.locator('.thread-head').getByText('personal').waitFor();
+  await bubbles.nth(49).waitFor();
   await page
     .locator('input[type=file]')
     .setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.alloc(350000, 65) });
   await box.fill('The notes');
   await click('Send');
-  await archived('The notes').waitFor();
+  await left('The notes').waitFor();
   assert.equal(sent[1]?.attachment?.name, 'notes.txt');
   assert.equal(sent[1]?.account, 'personal');
   await click('New message');
-  await page.getByLabel('Recipient').fill('@example');
+  await dialog.getByLabel('To').fill('@example');
   await click('Continue');
   await page.locator('.thread-head').getByText('New contact').waitFor();
   await box.fill('Test only');
@@ -135,17 +167,20 @@ test('local owner can browse, manage and send from the selected account, includi
     await route.continue();
   });
   await click('Send message');
-  await archived('Test only').waitFor();
+  await left('Test only').waitFor();
   await page.unrouteAll({ behavior: 'wait' });
   assert.equal(sent.length, 3);
   assert.equal(sent[2]?.chat.id, '@example');
   await box.fill('uncertain');
   await box.press('Enter');
-  await page.getByText(/Not confirmed/).waitFor();
+  await page
+    .locator('.stuck')
+    .getByText(/Not confirmed/)
+    .waitFor();
   assert.equal(sent.length, 4);
+  // A reload finds the same conversation and what was not confirmed.
   await page.reload();
-  await page.locator('.account').filter({ hasText: 'personal' }).getByText('Open chats').click();
-  await page.locator('.contact').filter({ hasText: 'New contact' }).click();
+  await page.locator('.thread-head').getByText('New contact').waitFor();
   await page.getByText(/sent before this page was reloaded/).waitFor();
   assert.equal(await box.isDisabled(), false);
   await click('Dismiss');
@@ -153,55 +188,31 @@ test('local owner can browse, manage and send from the selected account, includi
   await click('Back to accounts');
   await click('Toggle theme');
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator('.account').filter({ hasText: 'studio' }).getByText('Manage').click();
-  await dialog.getByLabel(/Quota in MiB/).fill('4');
-  await click('Save quota');
-  await page.getByText('Quota updated.').waitFor();
-  assert.equal(store.account('studio').quota, 4 * 1024 * 1024);
-  await page.locator('.account').filter({ hasText: 'studio' }).getByText('Open chats').click();
+  await card('studio').getByText('Manage').click();
+  await dialog.getByLabel('Space limit in GB').fill('1.5');
+  await dialog.getByLabel('Space limit in GB').press('Enter');
+  await toast.getByText('Limit saved.').waitFor();
+  assert.equal(store.account('studio').quota, 1.5 * 1024 ** 3);
+  await chats('studio');
   await fits();
-  await maya.click();
-  await page.locator('.bubble').nth(49).waitFor();
+  await contact('Maya Chen').click();
+  await bubbles.nth(49).waitFor();
   await fits();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
-  await hooks.studio!.receive({
-    chat: { id: 'room-3', name: 'Maya Chen' },
-    id: 'fresh',
-    at: Date.now(),
-    text: 'New live message',
-    from: 'Maya',
-    mine: false,
-  });
-  await page.getByText('New live message').waitFor({ timeout: 9000 });
+  await hooks.studio!.receive(incoming('fresh', 'New live message'));
+  await bubbles.getByText('New live message').waitFor();
   await click('Back to chats');
   await click('Back to accounts');
-  await click('Add account');
-  await dialog.getByLabel('Account alias').fill('new-qr');
-  await click('Continue to pairing');
-  await click('Start pairing');
-  await page.locator('canvas.qr').waitFor();
-  await click('Cancel');
   await click('Settings');
-  await click('Turn off web interface');
+  await click('Turn off this page');
   await click('Turn off');
   await page.getByText('Web interface off').waitFor();
   assert.deepEqual(errors, []);
 });
 
 test('messages leave by themselves while the person moves on, and a refusal gives the text back', async (t) => {
-  const { start, sent } = await fixture(t);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  page.setDefaultTimeout(10000);
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
-  const chat = (name: string) => page.locator('.contact').filter({ hasText: name }).first().click();
-  const box = page.getByLabel('Message', { exact: true });
-  const dialog = page.locator('dialog');
-  const toast = page.locator('#toast');
-  await page.goto(await start());
-  await page.locator('.account').filter({ hasText: 'studio' }).getByText('Open chats').click();
-  await chat('Maya Chen');
+  const { page, click, contact, box, dialog, toast, chats, left, sent } = await open(t);
+  await chats('studio', 'Maya Chen');
   // The connection holds the upload, and drops once in the middle.
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
   let pieces = 0;
@@ -223,15 +234,16 @@ test('messages leave by themselves while the person moves on, and a refusal give
   await box.fill('Not finished');
   await page.getByText(/Uploading/).waitFor();
   await page.getByText('Waiting for the message before').waitFor();
-  await chat('Sam Rivera');
+  await contact('Sam Rivera').click();
   assert.equal(await box.inputValue(), '');
+  await contact('Maya Chen').getByText('Draft: Not finished').waitFor();
   await box.fill('To Sam');
   await box.press('Enter');
-  await page.locator('.bubble.mine:not(.leaving)').filter({ hasText: 'To Sam' }).waitFor();
+  await left('To Sam').waitFor();
   release();
   await toast.getByText('Sent to Maya Chen.').waitFor();
-  await chat('Maya Chen');
-  await page.locator('.bubble.mine:not(.leaving)').filter({ hasText: 'Second' }).waitFor();
+  await contact('Maya Chen').click();
+  await left('Second').waitFor();
   assert.equal(await box.inputValue(), 'Not finished');
   assert.deepEqual(
     sent.map((s) => s.text),
@@ -245,13 +257,18 @@ test('messages leave by themselves while the person moves on, and a refusal give
   assert.equal(await page.locator('.stuck').count(), 0);
   // A number is checked before the message is written, and opens the conversation that already exists.
   await click('New message');
-  await dialog.getByLabel('Recipient').fill('12025550100');
+  await dialog.getByLabel('To').fill('12025550100');
   await click('Continue');
   await dialog.getByText('Use an international phone number.').waitFor();
-  await dialog.getByLabel('Recipient').fill('+1 (202) 555-0100');
-  await click('Continue');
+  await dialog.getByLabel('To').fill('+1 (202) 555-0100');
+  await dialog.getByLabel('To').press('Enter');
   await page.locator('.thread-head').getByText('Sam Rivera').waitFor();
-  await page.locator('.bubble').filter({ hasText: 'To Sam' }).waitFor();
+  await left('To Sam').waitFor();
+  // Or a known person by name.
+  await click('New message');
+  await dialog.getByLabel('To').fill('alex');
+  await dialog.locator('.contact').filter({ hasText: 'Alex Kim' }).click();
+  await page.locator('.thread-head').getByText('Alex Kim').waitFor();
 });
 
 test('the first message to someone keeps everything written after it', async (t) => {
@@ -260,7 +277,7 @@ test('the first message to someone keeps everything written after it', async (t)
   await chats('personal');
   const recipient = async (typed: string) => {
     await click('New message');
-    await dialog.getByLabel('Recipient').fill(typed);
+    await dialog.getByLabel('To').fill(typed);
     await click('Continue');
   };
   await recipient('+1 (202) 555-0150');
@@ -289,7 +306,13 @@ test('the first message to someone keeps everything written after it', async (t)
   );
   assert.equal(await box.inputValue(), 'Not finished');
   assert.ok(await box.evaluate((node) => node === document.activeElement));
+  assert.equal(await page.evaluate(() => history.state.chat.id), 'room-nina');
   assert.ok(await toast.isHidden());
+  await page.locator('.thread-head').getByText('Nina Park').waitFor();
+  assert.equal(await page.evaluate(() => history.state.chat.label), 'Nina Park');
+  await page.getByTitle('Conversation details').click();
+  await dialog.getByText('room-nina').waitFor();
+  await click('Close');
   await contact('Alex Kim').click();
   await contact('Nina Park').click();
   assert.equal(await box.inputValue(), 'Not finished');
@@ -311,7 +334,7 @@ test('the first message to someone keeps everything written after it', async (t)
   looking.resolve();
   await answered;
   await page.waitForTimeout(200);
-  assert.match(await page.locator('.thread-head').innerText(), /room-nina/);
+  assert.equal(await page.evaluate(() => history.state.chat.id), 'room-nina');
   assert.ok(await dialog.isHidden());
 
   // Someone writes from another address of the same person while their conversation is open.
@@ -320,7 +343,7 @@ test('the first message to someone keeps everything written after it', async (t)
     lid = '900000000177@lid';
   hooks.studio!.contacts([{ id: phone, name: 'Dora Lane', phone: '12025550177', kind: 'user' }]);
   await chats('studio');
-  await click('Contacts');
+  await page.getByLabel('Search', { exact: true }).fill('dora');
   await contact('Dora Lane').click();
   await box.fill('Hello, Dora');
   const studio = store.account('studio');
@@ -334,7 +357,9 @@ test('the first message to someone keeps everything written after it', async (t)
     text: 'Dora here',
   });
   await page.locator('.bubble').getByText('Dora here').waitFor();
-  await click('Recent');
+  // Also after a reload.
+  assert.equal(await page.evaluate(() => history.state.chat.id), lid);
+  await page.getByLabel('Search', { exact: true }).fill('');
   await contact('Alex Kim').click();
   await contact('Dora Lane').click();
   assert.equal(await box.inputValue(), 'Hello, Dora');
@@ -395,7 +420,7 @@ test('a restart of the service or a broken line loses nothing that was written',
     { resolve } = client;
   const looking = Promise.withResolvers<void>();
   await click('New message');
-  await dialog.getByLabel('Recipient').fill('@example');
+  await dialog.getByLabel('To').fill('@example');
   await click('Continue');
   await page.locator('.thread-head').getByText('New contact').waitFor();
   client.resolve = async (target) => {
@@ -421,7 +446,7 @@ test('a restart of the service or a broken line loses nothing that was written',
 
   // The line is slow, and the person already writes to someone they know.
   const loading = Promise.withResolvers<void>();
-  await intercept(page, 'messages.list', async (route) => {
+  await intercept(page, 'messages.page', async (route) => {
     await loading.promise;
     await route.fallback();
   });
@@ -436,9 +461,10 @@ test('a restart of the service or a broken line loses nothing that was written',
   // The alias changes, and what was written stays with the account.
   await click('Back to accounts');
   await card('studio').getByText('Manage').click();
-  await click('Rename alias');
-  await dialog.getByPlaceholder('New alias').fill('office');
-  await click('Preview rename');
+  await click('Rename');
+  await dialog.getByLabel('New name').fill('office');
+  await click('Continue');
+  await dialog.getByText('Rename account?').waitFor();
   await click('Rename');
   await chats('office', 'Sam Rivera');
   await page.locator('.stuck').filter({ hasText: 'refused' }).waitFor();
@@ -457,7 +483,7 @@ test('a restart of the service or a broken line loses nothing that was written',
 });
 
 test('a message that did not leave gives everything back', async (t) => {
-  const { page, click, chats, box, toast, attach, sent, hooks, sessions, store, errors } = await open(t, {
+  const { page, click, chats, box, toast, attach, sent, hooks, errors } = await open(t, {
     viewport: { width: 390, height: 844 },
   });
   await chats('studio', 'Alex Kim');
@@ -486,9 +512,12 @@ test('a message that did not leave gives everything back', async (t) => {
   await click('Edit');
   await toast.getByText('Send or remove the file you chose first.').waitFor();
   assert.equal(await stuck.count(), 1);
+  const focused = (selector: string) =>
+    page.evaluate((selector) => document.activeElement!.matches(selector), selector);
   await click('Remove attachment');
+  assert.ok(await focused('.composer textarea'));
 
-  // The second click of a hurried person falls on Cancel. The message stays.
+  // The second click of a hurried person falls on Cancel, and is not for it.
   const uploading = Promise.withResolvers<void>();
   await intercept(page, 'attachments.upload', async (route) => {
     await uploading.promise;
@@ -496,6 +525,10 @@ test('a message that did not leave gives everything back', async (t) => {
   });
   const { x, y, width, height } = (await stuck.getByText('Try again').boundingBox())!;
   await page.mouse.dblclick(x + width / 2, y + height / 2, { delay: 40 });
+  await page.getByText(/^Uploading/).waitFor();
+  await page.waitForTimeout(100);
+  assert.equal(await stuck.count(), 0);
+  await click('Cancel');
   await stuck.getByText('Not sent. Canceled.').waitFor();
   uploading.resolve();
   await click('Edit');
@@ -519,6 +552,8 @@ test('a message that did not leave gives everything back', async (t) => {
   await stuck.getByText('Not sent. Canceled.').waitFor();
   await click('Discard');
   assert.equal(await stuck.count(), 0);
+  // What had the focus is gone, and the keyboard goes on from the messages.
+  assert.ok(await focused('.feed'));
   assert.deepEqual(
     sent.map((s) => s.text),
     ['refused'],
@@ -535,40 +570,1132 @@ test('a message that did not leave gives everything back', async (t) => {
     media: { name: 'invoice\u202efdp.exe', mime: 'application/octet-stream' },
     pointer: 'fake',
   });
-  const studio = store.account('studio');
-  await sessions.m.fetchOne(studio, sessions.client(studio), () => true);
   await page.locator('.filename').getByText('invoicefdp.exe', { exact: true }).waitFor({ timeout: 9000 });
   assert.deepEqual(errors, []);
 });
 
-test('a slip or a lost answer does not close what is being typed', async (t) => {
-  const { page, click, dialog, errors } = await open(t);
-  await click('Settings');
-  await click('Access profiles');
-  await click('Add profile');
-  const accounts = dialog.getByPlaceholder('account-a, account-b');
-  await dialog.getByPlaceholder('Profile name').fill('editor');
-  await dialog.getByLabel('Send').check();
-  await accounts.fill('studoi');
-  await click('Review access');
-  await click('Save profile');
-  await dialog.getByText('Review account aliases.').waitFor();
-  await click('Cancel');
-  assert.equal(await accounts.inputValue(), 'studoi');
-  await accounts.fill('studio');
-  await click('Review access');
-  await click('Save profile');
-  await page.getByText('Profile saved.').waitFor();
-  assert.deepEqual(access('editor').permissions, ['read', 'send']);
-  await click('Settings');
-  await click('Access profiles');
-  await click('editor · read, send');
-  await accounts.fill('studio, weekend');
-  await click('Revoke');
-  await click('Cancel');
-  assert.equal(await accounts.inputValue(), 'studio, weekend');
-  await click('Close');
+test('an update leaves alone what the person is doing', async (t) => {
+  const { page, contact, bubbles, box, chats, hooks, click } = await open(t);
+  const { studio } = hooks;
+  const update = page.waitForResponse.bind(page);
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
+  const words = bubbles.getByText('How about Thursday morning?');
+  await words.selectText();
+  await page.evaluate(() => {
+    for (const node of document.querySelectorAll('.photo, .contact')) node.setAttribute('data-same', '');
+  });
+  const feed = page.locator('.feed');
+  await feed.evaluate((node) => (node.scrollTop -= 400));
+  const place = async () => (await words.boundingBox())!.y;
+  const before = await place();
+  // One above grows, one below arrives, and what the person reads stays in the same place.
+  studio!.react('room-3', 'm40', {
+    type: 'actor',
+    actor: { id: 'Maya' },
+    emoji: '🎉',
+    observedAt: Date.now(),
+  });
+  await studio!.receive(incoming('one', 'While you were reading'));
+  await page.getByRole('button', { name: '1 new message ↓' }).waitFor();
+  assert.equal(await page.evaluate(() => getSelection()!.toString()), 'How about Thursday morning?');
+  assert.equal(await page.locator('.photo[data-same]').count(), 1);
+  assert.equal(await page.locator('.contact[data-same]').count(), 3);
+  assert.ok(Math.abs((await place()) - before) < 1);
+  // The button never covers the field.
+  const pill = (await page.locator('.pill').boundingBox())!;
+  assert.ok(pill.y + pill.height <= (await page.locator('.composer').boundingBox())!.y);
+  await click('1 new message ↓');
+  await bubbles.getByText('While you were reading').waitFor();
+  await page.locator('.pill').waitFor({ state: 'hidden' });
+  // What arrives in front of the person is not from before the visit.
+  assert.equal(await page.locator('.fresh').count(), 0);
+  // A slow answer and an update in the middle of it do not undo each other.
+  const { promise: slow, resolve: answer } = Promise.withResolvers<void>();
+  const asking = page.waitForRequest((r) => r.postDataJSON()?.args.older === 'm5');
+  await page.route('**/api', async (route) => {
+    if (route.request().postDataJSON().args.older) await slow;
+    return route.continue();
+  });
+  await click('Load older messages');
+  await asking;
+  await studio!.receive(incoming('two', 'In the middle of it'));
+  await contact('Maya Chen').getByText('In the middle of it').waitFor();
+  answer();
+  await bubbles.getByText('Archive needle').waitFor();
+  await bubbles.getByText('In the middle of it').waitFor();
+  assert.equal(await bubbles.count(), 57);
+  await page.unrouteAll({ behavior: 'wait' });
+  await click('1 new message ↓');
+  // Another conversation shows how many arrived, until it is opened.
+  await contact('Sam Rivera').click();
+  await box.fill('Half a sen');
+  for (const n of [1, 2])
+    await studio!.receive(
+      incoming('more' + n, 'Number ' + n, { at: minutes(n), replyTo: n === 2 ? 'm53' : 'gone' }),
+    );
+  await contact('Maya Chen').locator('.news').getByText('2', { exact: true }).waitFor();
+  assert.equal(await contact('Maya Chen').locator('p').textContent(), 'Number 2');
+  assert.equal(await box.inputValue(), 'Half a sen');
+  assert.ok(await box.evaluate((node) => node === document.activeElement));
+  await contact('Maya Chen').click();
+  await page.getByText('New since your last visit').waitFor();
+  await bubbles.filter({ hasText: 'Number 2' }).locator('.quote').getByText('Of course.').waitFor();
+  await contact('Maya Chen').locator('.news').waitFor({ state: 'detached' });
+  // Without its author, a message of a group shows only its words.
+  await studio!.receive({
+    ...incoming('lost', 'Who said this?', { from: 'Unknown', at: minutes(3) }),
+    chat: { id: 'room-0', name: 'Project team', kind: 'group' },
+  });
+  await contact('Project team').getByText('Who said this?').waitFor();
+  assert.equal(await contact('Project team').locator('p').innerText(), 'Who said this?');
+  // An idle page only asks whether something changed.
+  const asked: string[] = [];
+  page.on('request', (r) => r.url().endsWith('/api') && asked.push(r.postDataJSON().op));
+  await update((r) => r.request().postDataJSON()?.op === 'overview');
+  await update((r) => r.request().postDataJSON()?.op === 'overview');
+  assert.deepEqual([...new Set(asked)], ['overview']);
+});
 
+test('a slow answer never touches what the person does next', async (t) => {
+  const { page, click, card, chats, box, dialog, toast, left, sent, store, errors } = await open(t);
+  await chats('studio', 'Alex Kim');
+  // The dialog that asked is closed, and the person already writes.
+  let arrive = await hold(page, 'accounts.rename');
+  await click('Manage account');
+  await click('Rename');
+  await dialog.getByLabel('New name').fill('office');
+  await click('Continue');
+  await click('Close');
+  await box.pressSequentially('See you on ');
+  await arrive();
+  await box.pressSequentially('Friday');
+  await box.press('Enter');
+  await left('See you on Friday').waitFor();
+  assert.ok(await dialog.isHidden());
+  assert.equal(store.account('studio').id, 'studio');
+  // Or another one is open.
+  arrive = await hold(page, 'accounts.configure');
+  await click('Manage account');
+  await dialog.getByLabel('Space limit in GB').fill('1,5');
+  await click('Save');
+  await click('Close');
+  await click('New message');
+  const to = dialog.getByLabel('To');
+  await to.fill('+1 202');
+  await arrive();
+  await toast.getByText('Limit saved.').waitFor();
+  assert.equal(await to.inputValue(), '+1 202');
+  assert.equal(store.account('studio').quota, 1.5 * 1024 ** 3);
+  // What failed is told outside the dialog that knows nothing about it.
+  await click('Close');
+  await intercept(page, 'sync.pause', async (route) => {
+    await page.waitForTimeout(500);
+    await route.fulfill({ status: 400, json: { error: 'Account is offline.' } });
+  });
+  await click('Manage account');
+  await click('Pause');
+  await click('Close');
+  await click('New message');
+  await toast.getByText('Account is offline.').waitFor();
+  assert.ok(await dialog.locator('.error').isHidden());
+  assert.ok(await toast.evaluate((node) => node.matches(':popover-open')), 'in front of the dialog');
+  // It closes there too, and nothing behind it feels the press.
+  await page.evaluate(() => addEventListener('click', () => document.body.setAttribute('data-pressed', '')));
+  const { x, y, width, height } = (await toast.getByRole('button').boundingBox())!;
+  await page.mouse.click(x + width / 2, y + height / 2);
+  assert.ok(await toast.isHidden());
+  assert.ok(await to.isVisible());
+  assert.equal(await page.locator('body[data-pressed]').count(), 0);
+  await click('Close');
+  // One that came before a dialog stays in front of it.
+  await click('Manage account');
+  await click('Pause');
+  await click('Close');
+  await toast.getByText('Account is offline.').waitFor();
+  await toast.evaluate((node) =>
+    node.addEventListener('beforetoggle', (e) => {
+      if ((e as ToggleEvent).newState === 'open') document.body.setAttribute('data-raised', '');
+    }),
+  );
+  await click('New message');
+  assert.equal(await page.locator('body[data-raised]').count(), 1);
+  await click('Close');
+  await click('Close this notice');
+  await click('Accounts');
+  // A pairing that nobody waits for ends.
+  const settings = dialog.getByRole('heading', { name: 'This page' });
+  arrive = await hold(page, 'accounts.add');
+  await click('Add account');
+  await dialog.getByText('Links like WhatsApp Web').click();
+  await dialog.getByLabel('Name').fill('phone');
+  await click('Continue');
+  await click('Close');
+  await click('Settings');
+  await settings.waitFor();
+  await arrive();
+  await card('phone').getByText('Not connected yet.').waitFor();
+  assert.ok(await settings.isVisible());
+  await click('Close');
+  arrive = await hold(page, 'pair.begin');
+  await card('phone').getByRole('button', { name: 'Sign in' }).click();
+  await click('Settings');
+  await settings.waitFor();
+  const canceled = page.waitForRequest((r) => r.postDataJSON()?.op === 'pair.cancel');
+  await arrive();
+  await canceled;
+  assert.ok(await settings.isVisible());
+  await click('Close');
+  // Or the person went on to another screen.
+  arrive = await hold(page, 'pair.begin');
+  await card('phone').getByRole('button', { name: 'Sign in' }).click();
+  await chats('studio', 'Alex Kim');
+  await box.pressSequentially('In the mid');
+  await arrive();
+  await box.pressSequentially('dle of it');
+  assert.equal(await box.inputValue(), 'In the middle of it');
+  assert.ok(await dialog.isHidden());
+  assert.equal(sent.length, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('someone from the list is written to at once, by name too', async (t) => {
+  const { page, click, chats, contact, box, dialog, left, hooks, errors } = await open(t);
+  await chats('studio', 'Maya Chen');
+  await click('New message');
+  const arrive = await hold(page, 'messages.page');
+  await dialog.getByRole('button', { name: 'Alex Kim' }).click();
+  await page.keyboard.type('Please do not pay before Friday');
+  assert.equal(await box.inputValue(), 'Please do not pay before Friday');
+  await arrive();
+  await page.keyboard.press('Enter');
+  await left('Please do not pay before Friday').waitFor();
+  const by = async (name: string) => {
+    await click('New message');
+    await dialog.getByLabel('To').fill(name);
+    await dialog.getByLabel('To').press('Enter');
+  };
+  await by('sám');
+  await page.locator('.thread-head').getByText('Sam Rivera').waitFor();
+  assert.ok(await box.evaluate((node) => node === document.activeElement));
+  await by('a');
+  await dialog.getByText('More than one has this name. Choose from the list.').waitFor();
+  await click('Close');
+  // Many others have this name and something else, and talked later.
+  const { studio } = hooks;
+  for (const [i, name] of ['Ana', ...Array.from({ length: 24 }, (_, n) => 'Ana Lima ' + n)].entries())
+    await studio!.receive({ ...incoming('ana', 'Hi'), chat: { id: 'ana-' + i, name, kind: 'direct' } });
+  await click('New message');
+  await dialog.getByLabel('To').fill('ana');
+  await dialog.getByText('20 of 25. Keep typing to find the others.').waitFor();
+  assert.equal(await dialog.locator('.contact').first().locator('strong').innerText(), 'Ana');
+  await dialog.getByLabel('To').press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.thread-head .name').innerText(), 'Ana');
+  await by('Nobody');
+  await dialog.getByText('Nobody here has this name. Enter a number with + and the country code.').waitFor();
+  await click('Close');
+  // What did not leave stays in sight, also to someone who is in no list yet.
+  await by('+1 202 555 0160');
+  await page.locator('.thread-head').getByText('New contact').waitFor();
+  await box.fill('refused');
+  await box.press('Enter');
+  await click('Send message');
+  await page.locator('.stuck').waitFor();
+  await contact('Alex Kim').click();
+  await contact('New contact').getByText('Not sent').click();
+  await click('Edit');
+  await box.fill('Half an idea');
+  await contact('Alex Kim').click();
+  await contact('New contact').getByText('Draft: Half an idea').waitFor();
+  const search = page.getByLabel('Search', { exact: true });
+  await search.fill('sam');
+  await contact('New contact').waitFor({ state: 'detached' });
+  await search.fill('0160');
+  await contact('New contact').click();
+  assert.equal(await box.inputValue(), 'Half an idea');
+  // With the keyboard, a conversation opens where the person writes.
+  await search.fill('');
+  await contact('Alex Kim').focus();
+  await hooks.studio!.receive({
+    ...incoming('alex', 'Are you there?'),
+    chat: { id: 'room-1', name: 'Alex Kim', kind: 'direct' },
+  });
+  await contact('Alex Kim').getByText('Are you there?').waitFor();
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Hello');
+  assert.equal(await box.inputValue(), 'Hello');
+  // An earlier version only kept the place of a message without an answer.
+  await page.evaluate(() => {
+    const known = { account: 'studio', place: '+12025550170', label: 'Someone new', key: 'before' };
+    sessionStorage.setItem('unconfirmed', JSON.stringify([known]));
+  });
+  page.once('dialog', (d) => void d.accept());
+  await page.reload();
+  await contact('Someone new').getByText('Not confirmed').click();
+  await click('Dismiss');
+  await contact('Someone new').waitFor({ state: 'detached' });
+  assert.deepEqual(errors, []);
+});
+
+test('a lost answer is asked for again, although nothing changed', async (t) => {
+  const { page, card, contact, bubbles, box, left, sent, hooks, errors } = await open(t);
+  await lose(page, 'chats.browse', 'messages.page', 'media.ticket', 'media.ticket');
+  let broken = 0;
+  await page.route('**/media/*', (route) => (broken++ ? route.continue() : route.abort()));
+  await card('studio').getByText('Open chats').click();
+  await page.locator('.chat-list').getByText('Loading…').waitFor();
+  await contact('Maya Chen').click();
+  await page.getByText('Loading messages…').waitFor();
+  await bubbles.getByText('See you at 10 tomorrow!').waitFor();
+  assert.equal(await page.locator('#connection').innerText(), 'Live');
+  await page.waitForFunction(() => document.querySelector<HTMLImageElement>('.photo')?.naturalWidth === 1);
+  // It left, and only the page does not know yet.
+  await lose(page, 'messages.page');
+  await box.fill('Only once');
+  await box.press('Enter');
+  await left('Only once').waitFor();
+  assert.equal(await bubbles.filter({ hasText: 'Only once' }).count(), 1);
+  assert.equal(await page.locator('.leaving').count(), 0);
+  assert.equal(sent.length, 1);
+  assert.equal(broken, 2);
+  // A refusal says why. It is an answer, so the connection is fine.
+  let refuse = true;
+  await intercept(page, 'messages.page', (route) =>
+    refuse ? route.fulfill({ status: 400, json: { error: 'The archive is busy.' } }) : route.fallback(),
+  );
+  await hooks.studio!.receive(incoming('later', 'Later'));
+  await round(page);
+  await page.locator('#notice').getByText('The archive is busy.').waitFor();
+  assert.equal(await page.locator('#connection').innerText(), 'Live');
+  refuse = false;
+  await bubbles.getByText('Later').waitFor();
+  const lost = page.locator('#notice');
+  await lost.waitFor({ state: 'hidden' });
+  // One lost round moves nothing on the page. The next one tells, and only once.
+  let rounds = 0;
+  await intercept(page, 'overview', (route) => (rounds ? (rounds--, route.abort()) : route.fallback()));
+  const without = async () => {
+    const before = rounds;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await until(() => rounds < before, 'a lost round');
+    await page.waitForTimeout(100);
+  };
+  rounds = 1;
+  await without();
+  assert.ok(await lost.isHidden());
+  await round(page);
+  rounds = 4;
+  await without();
+  assert.ok(await lost.isHidden());
+  await without();
+  await lost.getByText('No answer from ChatMirror.').waitFor();
+  assert.equal(await page.locator('#connection').innerText(), 'Offline');
+  await page.evaluate(() => {
+    const said: string[] = [];
+    new MutationObserver((all) => said.push(...all.map((m) => m.type))).observe(document.body, {
+      ...{ subtree: true, childList: true, characterData: true },
+    });
+    Object.assign(window, { said });
+  });
+  await without();
+  await without();
+  assert.deepEqual(await page.evaluate(() => (window as unknown as { said: string[] }).said), []);
+  await lost.waitFor({ state: 'hidden' });
+  assert.deepEqual(errors, []);
+});
+
+test('back closes a dialog on the first screen, and an account keeps its place under a new name', async (t) => {
+  const { page, url, click, card, chats, contact, bubbles, box, dialog, sessions, store, errors } =
+    await open(t);
+  // Straight from the first screen to a conversation, and back in the same way.
+  await chats('studio', 'Maya Chen');
+  await click('New message');
+  await dialog.getByLabel('To').waitFor();
+  await page.goBack();
+  await dialog.waitFor({ state: 'hidden' });
+  await bubbles.getByText('See you at 10 tomorrow!').waitFor();
+  await page.goBack();
+  await card('studio').waitFor();
+  await click('Add account');
+  await dialog.getByText('Copies an inbox').click();
+  await dialog.getByLabel('Messages to bring').waitFor();
+  // One dialog at a time.
+  await page.goBack();
+  await dialog.getByText('Copies an inbox').waitFor();
+  await page.goBack();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(page.url(), url + '/');
+  // The first screen is already open, and asking for it loads nothing again.
+  await page.evaluate(() => document.body.setAttribute('data-same', ''));
+  await click('Accounts');
+  await chats('studio', 'Maya Chen');
+  assert.equal(await page.locator('body[data-same]').count(), 1);
+  await box.fill('A draft');
+  await click('Manage account');
+  const limit = dialog.getByLabel('Space limit in GB');
+  await limit.fill('-');
+  await limit.press('Enter');
+  await dialog.getByText('Enter a number of GB, such as 20 or 1.5, or leave it empty.').waitFor();
+  await click('Rename');
+  await dialog.getByLabel('New name').fill('office');
+  await click('Continue');
+  await dialog.getByText('Rename account?').waitFor();
+  await click('Rename');
+  await page.locator('.thread-head').getByText('office').waitFor();
+  await bubbles.getByText('See you at 10 tomorrow!').waitFor();
+  assert.equal(await box.inputValue(), 'A draft');
+  // A step in the history still has the old name.
+  await page.goBack();
+  await card('office').waitFor();
+  await page.goForward();
+  await page.locator('.thread-head').getByText('office').waitFor();
+  assert.equal(await box.inputValue(), 'A draft');
+  page.once('dialog', (d) => void d.accept());
+  await page.reload();
+  await page.locator('.thread-head').getByText('office').waitFor();
+  // Without its messages, an account has nothing to open. What was being asked about it ends too.
+  await click('New message');
+  await dialog.getByLabel('To').waitFor();
+  await sessions.remove(store.account('office'), true);
+  await round(page);
+  await dialog.waitFor({ state: 'hidden' });
+  await card('office').getByText('Only its files are kept.').waitFor();
+  await click('Chats');
+  await contact('Maya Chen').waitFor();
+  assert.equal(await page.getByLabel('Account', { exact: true }).getByText('office').count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('a question takes no answer from what was still being pressed', async (t) => {
+  const { page, click, card, chats, box, dialog, left, sent, errors } = await open(t);
+  await chats('studio');
+  await click('New message');
+  await dialog.getByLabel('To').fill('+12025550177');
+  await click('Continue');
+  await box.fill('Hello');
+  const question = dialog.getByText('Send to a new recipient?');
+  // A key that is held, and one that is pressed twice.
+  for (let n = 0; n < 18; n++) {
+    await page.keyboard.down('Enter');
+    await page.waitForTimeout(40);
+  }
+  await page.keyboard.up('Enter');
+  await question.waitFor();
+  await click('Cancel');
+  await box.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.ok(await question.isVisible());
+  assert.equal(sent.length, 0);
+  await click('Send message');
+  await left('Hello').waitFor();
+  assert.equal(sent.length, 1);
+  // Esc goes back one at a time, and the page knows it also when the browser does not ask.
+  const manage = dialog.getByText('Files and space');
+  await click('Manage account');
+  await click('Rename');
+  await dialog.getByLabel('New name').waitFor();
+  await page.keyboard.press('Escape');
+  await manage.waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await click('Accounts');
+  await card('phone').waitFor({ state: 'detached' });
+  await click('Add account');
+  await dialog.getByText('Links like WhatsApp Web').click();
+  await dialog.getByLabel('Name').fill('phone');
+  await click('Continue');
+  await dialog.getByRole('img', { name: 'QR code' }).waitFor();
+  const canceled = page.waitForRequest((r) => r.postDataJSON()?.op === 'pair.cancel');
+  await page.evaluate(() => document.querySelector('dialog')!.close());
+  await canceled;
+  await click('Settings');
+  await dialog.getByText('This page').first().waitFor();
+  assert.equal(await dialog.getByRole('button', { name: 'Back', exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('an account that gets another name elsewhere takes along what the person writes', async (t) => {
+  const { page, click, chats, contact, box, dialog, selected, api, errors } = await open(t);
+  const rename = async (account: string, newAlias: string) => {
+    const args = { account, newAlias };
+    const { confirmation } = (await api.call('owner', 'accounts.rename', args)) as { confirmation: string };
+    await api.call('owner', 'accounts.rename', { ...args, confirmation });
+    await round(page);
+  };
+  const name = page.locator('.thread-head .identity');
+  // The arrows go from one account to the next.
+  await chats('personal');
+  const accounts = page.getByLabel('Account', { exact: true });
+  await accounts.focus();
+  await page.keyboard.press('ArrowDown');
+  await selected.getByText('studio').waitFor({ state: 'attached' });
+  await page.keyboard.press('ArrowDown');
+  await selected.getByText('weekend').waitFor({ state: 'attached' });
+  await accounts.selectOption('studio');
+  await contact('Sam Rivera').waitFor();
+  await click('New message');
+  await dialog.getByLabel('To').fill('+12025550177');
+  await click('Continue');
+  await box.fill('Half an idea');
+  await box.press('Enter');
+  await dialog.getByText('Send to a new recipient?').waitFor();
+  await rename('studio', 'office');
+  // The question was about the name before.
+  await dialog.waitFor({ state: 'hidden' });
+  await name.getByText('office').waitFor();
+  await name.getByText('New contact').waitFor();
+  assert.equal(await box.inputValue(), 'Half an idea');
+  assert.equal(await selected.textContent(), 'office');
+  await click('Accounts');
+  await page.locator('.account').filter({ hasText: 'office' }).getByText('Manage').click();
+  await dialog.getByText('Files and space').waitFor();
+  await rename('office', 'desk');
+  await dialog.waitFor({ state: 'hidden' });
+  await chats('desk');
+  await contact('New contact').getByText('Draft: Half an idea').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('two accounts that exchange names keep what is theirs', async (t) => {
+  const { page, click, card, chats, contact, box, dialog, selected, ...service } = await open(t);
+  const { api, store, hooks, sent, left, errors } = service;
+  const identity = (name: string) => store.account(name).identity;
+  const mine = identity('studio');
+  await chats('studio', 'Sam Rivera');
+  await box.fill('For Sam');
+  await contact('Maya Chen').click();
+  await box.fill('Only from this number');
+  // The page is hidden, so it does not know yet.
+  await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, value: true }));
+  const exchange = async () => {
+    for (const [account, newAlias] of [
+      ['studio', 'other'],
+      ['weekend', 'studio'],
+      ['other', 'weekend'],
+    ]) {
+      const args = { account, newAlias };
+      const { confirmation } = (await api.call('owner', 'accounts.rename', args)) as { confirmation: string };
+      await api.call('owner', 'accounts.rename', { ...args, confirmation });
+    }
+  };
+  await exchange();
+  assert.equal(identity('weekend'), mine);
+  await until(() => api.sessions.clients.has('weekend'), 'the connection');
+  await box.press('Enter');
+  await left('Only from this number').waitFor();
+  assert.deepEqual([sent.length, identity(sent[0].account)], [1, mine]);
+  // It goes on under the other name, with everything that was written.
+  await page.evaluate(() => Object.defineProperty(document, 'hidden', { configurable: true, value: false }));
+  await round(page);
+  await page.locator('.thread-head').getByText('weekend').waitFor();
+  await contact('Sam Rivera').getByText('Draft: For Sam').waitFor();
+  await page.goBack();
+  await card('weekend').waitFor();
+  await page.goForward();
+  await page.locator('.thread-head').getByText('weekend').waitFor();
+  await page.goBack();
+  await chats('studio');
+  await contact('Sam Rivera').waitFor();
+  assert.equal(await contact('Sam Rivera').getByText('Draft:').count(), 0);
+  // The same on the first screen, where each card opens the account that it names.
+  await click('Accounts');
+  await card('studio').waitFor();
+  await exchange();
+  await round(page);
+  await chats('studio');
+  await contact('Sam Rivera').getByText('Draft: For Sam').waitFor();
+  assert.equal(await selected.textContent(), 'studio');
+  // A profile reaches the account that was chosen, by the name that it has when it is saved.
+  const rosa = { chat: { id: 'room-9', name: 'Rosa Diaz', kind: 'direct' } };
+  await hooks.studio!.receive(incoming('r1', 'Hello', rosa));
+  await click('Accounts');
+  await click('Settings');
+  await click('Access for other programs');
+  await click('Add profile');
+  await dialog.getByLabel('Name', { exact: true }).fill('laptop');
+  await dialog.getByLabel('studio').check();
+  await exchange();
+  await click('All chats');
+  await dialog.getByLabel('Rosa Diaz').check();
+  await click('Done');
+  await click('Save');
+  await until(() => profiles().includes('laptop'), 'the profile');
+  const { accounts, chats: only } = access('laptop');
+  assert.deepEqual([accounts, only], [['weekend'], { weekend: ['room-9'] }]);
+  assert.deepEqual(errors, []);
+});
+
+test('what others write pretends nothing, and what is pasted arrives as it is', async (t) => {
+  const { page, chats, contact, bubbles, box, toast, hooks, fits, errors } = await open(t);
+  const site = 'https://example.org/';
+  // The words, and the addresses that they lead to.
+  const texts: [string, ...string[]][] = [
+    [`Look at \u202e${site}ten.knab//:sptth`, `${site}ten.knab//:sptth`],
+    [`(see ${site}a_(b), or ${site}c).`, `${site}a_(b)`, `${site}c`],
+    [`${site}d\u202egpj.exe`, `${site}d`],
+    [`other${site}e and ${site}f`, `${site}f`],
+    [`_${site}one_ and ${site}two_, “${site}three”…`, `${site}one`, `${site}two_`, `${site}three`],
+  ];
+  for (const [i, [text]] of texts.entries()) await hooks.studio!.receive(incoming('link' + i, text));
+  hooks.studio!.react('room-3', 'link0', {
+    ...{ type: 'actor', actor: { id: 'Maya' }, emoji: 'a'.repeat(270), observedAt: Date.now() },
+  });
+  await chats('studio', 'Maya Chen');
+  for (const [text, ...expected] of texts) {
+    const links = bubbles.filter({ hasText: text }).locator('a');
+    assert.deepEqual(await links.evaluateAll((all) => all.map((a) => a.getAttribute('href'))), expected);
+    assert.deepEqual(await links.allInnerTexts(), expected);
+    for (const link of await links.all()) assert.equal(await link.getAttribute('dir'), 'ltr');
+  }
+  await fits();
+  const feed = page.locator('.feed');
+  assert.ok(await feed.evaluate((node) => node.scrollWidth <= node.clientWidth));
+  assert.equal(await bubbles.last().getAttribute('aria-label'), 'Maya');
+  // Copied cells carry a picture of themselves. A picture alone is a file.
+  const paste = (cells: boolean) =>
+    box.evaluate((node, cells) => {
+      const clipboardData = new DataTransfer();
+      if (cells) clipboardData.setData('text/plain', 'one\ttwo');
+      if (cells) clipboardData.setData('text/html', '<table></table>');
+      clipboardData.items.add(new File(['x'], 'image.png', { type: 'image/png' }));
+      return node.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }),
+      );
+    }, cells);
+  const attached = page.locator('.context');
+  assert.equal(await paste(true), true);
+  assert.equal(await attached.innerText(), '');
+  assert.equal(await paste(false), false);
+  await attached.getByText('image.png').waitFor();
+  await page.locator('.thread').evaluate((node) => {
+    const dataTransfer = new DataTransfer();
+    for (const name of ['one.txt', 'two.txt']) dataTransfer.items.add(new File(['x'], name));
+    node.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  await attached.getByText('one.txt').waitFor();
+  await toast.getByText('One file at a time. Only one.txt was attached.').waitFor();
+  // The day turns while the page is open.
+  await contact('Maya Chen').click();
+  const day = page.locator('.day').last();
+  assert.equal(await day.innerText(), 'Today');
+  await round(page);
+  await page.clock.install();
+  await page.clock.setSystemTime(Date.now() + 86400000);
+  await page.clock.runFor(4000);
+  await day.getByText('Yesterday').waitFor();
+  await contact('Maya Chen').locator('time').getByText('Yesterday').waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a long text opens in parts, without half of anything', async (t) => {
+  const { chats, bubbles, hooks, errors } = await open(t);
+  const site = 'https://example.org/' + 'a'.repeat(60);
+  const texts = {
+    // The first part would end inside the address.
+    address: 'word '.repeat(318) + site + ' ' + 'more '.repeat(200) + 'the end',
+    // These have no spaces to end at.
+    symbols: 'x' + '😀'.repeat(1300),
+    letters: 'Title\n' + '字'.repeat(2500),
+    only: site + 'b'.repeat(2500),
+  };
+  for (const [id, text] of Object.entries(texts)) await hooks.studio!.receive(incoming(id, text));
+  await chats('studio', 'Maya Chen');
+  const part = (id: string) => bubbles.and(bubbles.page().locator(`[data-id="${id}"]`));
+  const first = async (id: string) => (await part(id).locator('.copy').textContent())!;
+  await part('only').waitFor();
+  assert.ok((await first('address')).endsWith('word …'));
+  assert.equal(await part('address').locator('a').count(), 0);
+  assert.match(await first('symbols'), /^x(😀){799}…$/u);
+  assert.match(await first('letters'), /^Title\n字{1594}…$/);
+  assert.equal(await part('only').locator('a').getAttribute('href'), texts.only);
+  assert.equal(await part('only').getByText('Read more').count(), 0);
+  await part('address').getByText('Read more').click();
+  assert.equal(await part('address').locator('a').getAttribute('href'), site);
+  assert.equal(await first('address'), texts.address);
+  assert.deepEqual(errors, []);
+});
+
+test('a long conversation stays light, and nothing in it gets old', async (t) => {
+  const { page, chats, contact, bubbles, click, toast, hooks, store, sessions, errors } = await open(t);
+  const { studio } = hooks;
+  const start = Date.now() - 86400000;
+  const many = (from: number, to: number, at = start) =>
+    Promise.all(
+      Array.from({ length: to - from }, (_, i) =>
+        studio!.receive(
+          incoming('n' + (from + i), 'Number ' + (from + i) + '.', { at: at + (from + i) * 1000 }),
+        ),
+      ),
+    );
+  await many(0, 330);
+  await chats('studio', 'Maya Chen');
+  await bubbles.getByText('Number 329.').waitFor();
+  const feed = page.locator('.feed');
+  const up = () => feed.evaluate((node) => (node.scrollTop = 0));
+  const first = () => bubbles.first().innerText();
+  // An update on its way does not undo what comes after it.
+  const older: string[] = [];
+  page.on('request', (r) => {
+    const { args } = r.url().endsWith('/api') ? r.postDataJSON() : {};
+    if (args?.older) older.push(args.older);
+  });
+  const arrive = await hold(page, 'messages.page');
+  studio!.edit('room-3', 'n329', 'Number 329. Edited', Date.now());
+  await round(page);
+  await up();
+  await page.waitForTimeout(300);
+  await arrive();
+  await bubbles.getByText('Number 329. Edited').waitFor();
+  await bubbles.getByText('Number 230.').waitFor();
+  assert.deepEqual(older, ['n280']);
+  for (const n of [180, 130, 80]) {
+    await up();
+    await bubbles.getByText(`Number ${n}.`, { exact: true }).waitFor();
+  }
+  // The page holds a stretch of it, and goes on in both directions.
+  assert.equal(await bubbles.count(), 200);
+  assert.match(await first(), /Number 80\./);
+  await page.getByRole('button', { name: 'Latest messages ↓' }).waitFor();
+  // What arrives somewhere else brings nothing of it again.
+  const stretch = () =>
+    page
+      .waitForResponse((r) => r.request().postDataJSON()?.op === 'messages.page')
+      .then((r) => r.json() as Promise<{ rows?: unknown[]; mark: string }>);
+  let answer = stretch();
+  await hooks.personal!.receive(incoming('elsewhere', 'Somewhere else'));
+  await round(page);
+  assert.equal((await answer).rows?.length, 200);
+  answer = stretch();
+  await hooks.personal!.receive(incoming('again', 'And again'));
+  await round(page);
+  assert.deepEqual(Object.keys(await answer), ['mark']);
+  // A change in it shows, also far from the end.
+  studio!.edit('room-3', 'n100', 'Number one hundred', Date.now());
+  await round(page);
+  await bubbles.getByText('Number one hundred').waitFor();
+  assert.equal(await bubbles.count(), 200);
+  const down = () => feed.evaluate((node) => (node.scrollTop = node.scrollHeight));
+  await down();
+  await bubbles.getByText('Number 329.').waitFor();
+  assert.equal(await bubbles.count(), 200);
+  // So many at once that they do not reach what the person reads.
+  await down();
+  await feed.evaluate((node) => (node.scrollTop -= 600));
+  const reading = await first();
+  let away = true;
+  await intercept(page, 'overview', (route) => (away ? route.abort() : route.fallback()));
+  await many(400, 630, Date.now());
+  away = false;
+  await round(page);
+  await page.getByRole('button', { name: 'Latest messages ↓' }).waitFor();
+  assert.equal(await first(), reading);
+  await click('Latest messages ↓');
+  await bubbles.getByText('Number 629.').waitFor();
+  // Only a few more, and the beginning that the person reads does not leave the page.
+  for (const n of [530, 480, 430]) {
+    await up();
+    await bubbles.getByText(`Number ${n}.`, { exact: true }).waitFor();
+  }
+  assert.match(await first(), /Number 430\./);
+  await many(630, 633, Date.now());
+  await round(page);
+  await page.getByRole('button', { name: 'Latest messages ↓' }).waitFor();
+  assert.match(await first(), /Number 430\./);
+  // A file that arrives later replaces the words in its place.
+  const sql = (download: string, error: string) =>
+    store.run(
+      `UPDATE messages SET download=?,data=json_set(json_remove(data,'$.media.file'),'$.media.error',?)
+ WHERE account='studio' AND id='m53'`,
+      download,
+      error,
+    );
+  await contact('Alex Kim').click();
+  const search = page.getByLabel('Search', { exact: true });
+  await search.fill('here’s the preview');
+  await page.locator('.contact').filter({ hasText: 'Here’s the preview' }).click();
+  await page.locator('.photo').waitFor();
+  for (const [download, error, words] of [
+    ['pending', 'waiting for the phone', 'Waiting for the phone, the only one that still has this file.'],
+    ['pending', 'waiting for space', 'Waiting for free space.'],
+    ['gone', 'no longer on the phone', 'Nobody has this file anymore.'],
+    ['failed', 'the phone did not answer', 'This file could not be downloaded: the phone did not answer.'],
+  ]) {
+    sql(download, error);
+    await round(page);
+    await bubbles.getByText(words).waitFor();
+    assert.equal(await bubbles.getByText('Try again').count(), download === 'failed' ? 1 : 0);
+    assert.equal(await bubbles.getByText('Ask now').count(), error === 'waiting for the phone' ? 1 : 0);
+    if (error !== 'waiting for the phone') continue;
+    await click('Ask now');
+    await toast.getByText('The phone is asked for this file first.').waitFor();
+    assert.equal(store.one<{ tries: number }>("SELECT tries FROM attempts WHERE id='m53'")!.tries, -1);
+  }
+  await click('Try again');
+  await toast.getByText('The file was asked for again.').waitFor();
+  await sessions.m.fetchOne(store.account('studio'), sessions.client(store.account('studio')), () => true);
+  await round(page);
+  await page.locator('.photo').waitFor();
+  // A film that the browser cannot show leaves everything around it in the same place.
+  await studio!.receive(
+    incoming('film', '', {
+      ...{ at: minutes(20), pointer: 'fake' },
+      media: { name: 'film.mp4', mime: 'video/mp4', size: 68 },
+    }),
+  );
+  await sessions.m.fetchOne(store.account('studio'), sessions.client(store.account('studio')), () => true);
+  await click('Latest messages ↓');
+  await bubbles.filter({ hasText: 'film.mp4' }).scrollIntoViewIfNeeded();
+  await bubbles.getByText('No preview. Download the file instead.').waitFor();
+  const { height } = (await page.locator('.media').filter({ hasText: 'No preview' }).boundingBox())!;
+  assert.ok(height > 230, 'the place of the player');
+  assert.deepEqual(errors, []);
+});
+
+test('the end of a conversation is its end, also after what is new', async (t) => {
+  const { page, chats, contact, bubbles, box, click, left, hooks, errors } = await open(t);
+  const feed = page.locator('.feed');
+  const distance = () => feed.evaluate((n) => n.scrollHeight - n.scrollTop - n.clientHeight);
+  const pill = page.locator('.pill');
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
+  await contact('Alex Kim').click();
+  for (let n = 0; n < 40; n++)
+    await hooks.studio!.receive(incoming('new' + n, 'News ' + n, { replyTo: n === 39 ? 'm0' : undefined }));
+  await contact('Maya Chen').click();
+  await page.locator('.fresh').waitFor();
+  const follow = async () => {
+    await feed.evaluate((node) => (node.scrollTop = node.scrollHeight));
+    await bubbles.last().locator('.quote').click();
+    await page.locator('.match').getByText('Archive needle').waitFor();
+  };
+  await follow();
+  await click('Latest messages ↓');
+  await bubbles.getByText('News 39').waitFor();
+  assert.ok((await distance()) < 2, 'at the end');
+  // What is sent from an older place is on the screen.
+  await follow();
+  await box.fill('On my way');
+  await box.press('Enter');
+  await left('On my way').waitFor();
+  assert.ok((await distance()) < 2, 'the message that was sent');
+  // Everything is on the screen, so nothing is left to go to.
+  await contact('Alex Kim').click();
+  const alex = { chat: { id: 'room-1', name: 'Alex Kim', kind: 'direct' }, from: 'Alex' };
+  await hooks.studio!.receive(incoming('a1', 'About that', { ...alex, replyTo: 'm0' }));
+  await bubbles.last().locator('.quote').click();
+  await page.locator('.match').waitFor();
+  // The list counts it before it is read, and forgets it with the reading.
+  const arrive = await hold(page, 'messages.page');
+  await hooks.studio!.receive(incoming('a2', 'In plain sight', alex));
+  await contact('Alex Kim').getByText('In plain sight').waitFor();
+  await arrive();
+  await bubbles.getByText('In plain sight').waitFor();
+  assert.ok(await pill.isHidden());
+  const listed = await hold(page, 'chats.browse');
+  await contact('Sam Rivera').click();
+  assert.equal(await contact('Alex Kim').locator('.news').count(), 0);
+  await listed();
+  assert.deepEqual(errors, []);
+});
+
+test('a search finds people and words, and a conversation goes on from there', async (t) => {
+  const { page, contact, bubbles, chats, hooks, click } = await open(t);
+  const search = page.getByLabel('Search', { exact: true });
+  hooks.studio!.edit('room-2', 'm0', 'Reunião às três', Date.now());
+  await chats('studio');
+  await search.fill('maya');
+  await page.locator('.contact').nth(1).waitFor({ state: 'detached' });
+  await search.fill('reuniao AS');
+  await contact('Sam Rivera').getByText('Reunião às três').waitFor();
+  const marked = (name: string) => page.evaluate((name) => [...CSS.highlights.get(name)!].map(String), name);
+  assert.deepEqual(await marked('listed'), ['Reunião às']);
+  await contact('Sam Rivera').click();
+  await page.locator('.match').getByText('Reunião às três').waitFor();
+  const found = () => marked('found');
+  assert.deepEqual(await found(), ['Reunião às']);
+  await search.fill('preview.png');
+  await contact('Maya Chen').getByText('preview.png').waitFor();
+  await search.fill('workshop · 6');
+  await page.locator('.contact').filter({ hasText: 'workshop · 6' }).click();
+  const match = page.locator('.match').getByText('Notes for the workshop · 6');
+  await match.waitFor();
+  // Only what is open is marked: the message here, and its conversation without the search.
+  const current = page.locator('.contact[aria-current]');
+  assert.deepEqual(await current.locator('p').allInnerTexts(), ['Notes for the workshop · 6']);
+  assert.equal(await bubbles.getByText('See you at 10 tomorrow!').count(), 0);
+  // From the middle, to newer messages step by step or straight to the end.
+  await page.locator('.feed').evaluate((node) => (node.scrollTop = node.scrollHeight));
+  await bubbles.getByText('See you at 10 tomorrow!').waitFor();
+  await contact('Maya Chen').click();
+  await match.waitFor();
+  await click('Latest messages ↓');
+  await bubbles.getByText('See you at 10 tomorrow!').waitFor();
+  await hooks.studio!.receive(incoming('live', 'Still live'));
+  await bubbles.getByText('Still live').waitFor();
+  await search.fill('nothing like this');
+  await page.getByText('Nothing found for “nothing like this”.').waitFor();
+  // More than one part, each read only once.
+  for (let n = 0; n < 35; n++) await hooks.studio!.receive(incoming('bill' + n, 'Invoice ' + n + '.'));
+  const asked: number[] = [];
+  page.on('request', (r) => {
+    const { op, args } = r.url().endsWith('/api') ? r.postDataJSON() : {};
+    if (op === 'messages.search') asked.push(args.offset);
+  });
+  const results = page.locator('.chat-list .contact').filter({ hasText: /Invoice \d+\./ });
+  await search.fill('invoice');
+  await results.nth(29).waitFor();
+  assert.equal(await results.count(), 30);
+  await click('Load more');
+  await results.nth(34).waitFor();
+  await hooks.studio!.receive(incoming('live again', 'Something else'));
+  await round(page);
+  assert.equal(await results.count(), 35);
+  assert.deepEqual(asked, [0, 30]);
+  // One that is found keeps its place while others arrive. The words are on the screen, also in a tall one.
+  // In a chat, "Subject:" is only something that a person wrote.
+  const long = 'Subject: Terms\n\n' + 'A line of the contract.\n'.repeat(120) + 'Signature';
+  await hooks.studio!.receive(incoming('contract', long, { at: Date.now() - 86400000 }));
+  await search.fill('of the contract');
+  // The place in the list begins shortly before the words.
+  await contact('Maya Chen')
+    .getByText(/^…Terms A line of the contract/)
+    .waitFor();
+  await search.fill('');
+  await page.locator('.list-title').first().waitFor({ state: 'detached' });
+  assert.deepEqual(await current.locator('strong').allInnerTexts(), ['Maya Chen']);
+  await search.fill('signature');
+  await contact('Maya Chen')
+    .getByText(/^…(the )?contract\. Signature$/)
+    .waitFor();
+  await contact('Maya Chen').getByText('Signature').waitFor();
+  await contact('Maya Chen').locator('.news').waitFor({ state: 'detached' });
+  await contact('Maya Chen').first().waitFor();
+  const arrive = await hold(page, 'messages.page');
+  await results.first().waitFor({ state: 'detached' });
+  await page.locator('.contact').filter({ hasText: 'Signature' }).click();
+  await hooks.studio!.receive(incoming('meanwhile', 'Meanwhile'));
+  await round(page);
+  await arrive();
+  await page.locator('.match').getByText('Subject: Terms').waitFor();
+  const feed = page.locator('.feed');
+  // How far the words are from the top of the screen.
+  const depth = () =>
+    feed.evaluate((node) => {
+      const [first] = CSS.highlights.get('found')! as unknown as Range[];
+      return first!.getBoundingClientRect().top - node.getBoundingClientRect().top;
+    });
+  assert.deepEqual(await found(), ['Signature']);
+  const height = (await feed.boundingBox())!.height;
+  assert.ok((await depth()) > 0 && (await depth()) < height, 'the words are on the screen');
+  assert.equal(await bubbles.getByText('Meanwhile').count(), 0);
+  await search.fill('terms');
+  await page.locator('.contact').filter({ hasText: 'Terms' }).click();
+  await page.waitForFunction(() => String([...CSS.highlights.get('found')!][0]) === 'Terms');
+  assert.ok((await depth()) > 0 && (await depth()) < 120, 'the beginning is on the screen');
+  await click('Latest messages ↓');
+  await bubbles.getByText('Meanwhile').waitFor();
+  assert.deepEqual(await found(), []);
+  // The words are in sight in any language, and marked across a link. An old date has its year.
+  const long2 = '… … … … … … … … … … … … 오늘 저녁에 회의를 하고 나서 식사합시다';
+  await hooks.studio!.receive(incoming('ko', long2, { at: Date.UTC(2023, 7, 2, 12) }));
+  await search.fill('식사');
+  const korean = page.locator('.contact').filter({ hasText: '식사합시다' });
+  await korean.waitFor();
+  assert.match(await korean.locator('time').innerText(), /2023/);
+  assert.deepEqual(await marked('listed'), ['식사']);
+  await hooks.studio!.receive(incoming('plan', 'See https://example.org/plan before Monday'));
+  await search.fill('plan before');
+  await page.locator('.contact').filter({ hasText: 'before Monday' }).click();
+  await page.locator('.match a').waitFor();
+  assert.deepEqual(await found(), ['plan before']);
+  // The conversation and one of its messages, both found. Only the message is open.
+  await hooks.studio!.receive(incoming('thanks', 'Thank you, Maya'));
+  await search.fill('maya');
+  await page.locator('.contact').filter({ hasText: 'Thank you, Maya' }).nth(1).click();
+  await page.locator('.match').getByText('Thank you, Maya').waitFor();
+  assert.equal(await current.count(), 1);
+  await search.fill('kim alex');
+  await contact('Alex Kim').waitFor();
+  await page.locator('.contact').nth(1).waitFor({ state: 'detached' });
+  assert.deepEqual(await marked('listed'), ['Kim', 'Alex']);
+  // What a message said before says why it was found.
+  hooks.studio!.edit('room-1', 'm0', 'Nothing to see', Date.now());
+  await search.fill('archive needle');
+  await contact('Alex Kim').getByText('Before: Archive needle').waitFor();
+});
+
+test('back goes to the screen before, a reload stays, and Return on a phone breaks the line', async (t) => {
+  const { page, contact, bubbles, box, chats, card, click, dialog, selected, sent, errors, fits } =
+    await open(t, phone);
+  const list = contact('Sam Rivera');
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
+  await page.reload();
+  await bubbles.nth(49).waitFor();
+  await page.getByTitle('Conversation details').click();
+  await dialog.getByText('Direct · studio').waitFor();
+  await page.goBack();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.ok(await box.isVisible());
+  // That took no step from the screens.
+  await page.goBack();
+  await list.waitFor();
+  await page.goForward();
+  await bubbles.nth(49).waitFor();
+  await box.fill('one');
+  await box.press('Enter');
+  await box.pressSequentially('two');
+  assert.equal(await box.inputValue(), 'one\ntwo');
+  assert.equal(sent.length, 0);
+  await click('Chats');
+  await list.waitFor();
+  await list.click();
+  await page.locator('.thread-head').getByText('Sam Rivera').waitFor();
+  await page.goBack();
+  await list.waitFor();
+  await fits();
+  await list.focus();
+  await page.goBack();
+  await card('work').waitFor();
+  // What had the focus is gone. The keyboard goes on from this screen.
+  assert.ok(await page.evaluate(() => document.activeElement !== document.body));
+  // The last account opens again by itself.
+  await click('Chats');
+  await list.waitFor();
+  assert.equal(await selected.textContent(), 'studio');
+  await click('Accounts');
+  await card('work').waitFor();
+  // Every control has room for a finger, also on the smallest screens.
+  await page.setViewportSize({ width: 320, height: 640 });
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
+  const small = await page.getByRole('button').evaluateAll((all) =>
+    all
+      .filter((b) => {
+        const { width, height } = b.getBoundingClientRect();
+        return b.checkVisibility() && Math.min(width, height) < 36;
+      })
+      .map((b) => b.outerHTML.slice(0, 200)),
+  );
+  assert.deepEqual(small, []);
+  // Some phones zoom in on a field with small letters.
+  const letters = () =>
+    page
+      .locator('input, select, textarea')
+      .evaluateAll((all) => all.map((node) => parseFloat(getComputedStyle(node).fontSize)));
+  assert.ok((await letters()).every((size) => size >= 16));
+  await click('Accounts');
+  await card('studio').getByText('Manage').click();
+  await dialog.getByLabel('Bring older messages').waitFor();
+  assert.ok((await letters()).every((size) => size >= 16));
+  assert.deepEqual(errors, []);
+});
+
+test('every state of an account says what happens and offers the way out', async (t) => {
+  const { page, card, click, dialog, toast, hooks, store, sessions, api } = await open(t);
+  hooks.work!.stopped(true, 'The phone disconnected this device.');
+  await card('work').getByText('Signed out. New messages are not being saved.').waitFor();
+  await card('work').getByText('The phone disconnected this device.').waitFor();
+  await card('work').getByText('Sign in').click();
+  await dialog.getByLabel('API ID').waitFor();
+  await click('Close');
+  await card('studio').getByText('Manage').click();
+  await click('Pause');
+  await card('studio').getByText('New messages wait until you resume.').waitFor();
+  await card('studio').getByRole('button', { name: 'Resume' }).click();
+  await card('studio').getByText('Up to date').waitFor();
+  store.run(
+    "UPDATE messages SET download='failed',data=json_remove(data,'$.media.file') WHERE account='studio' AND id='m53'",
+  );
+  await round(page);
+  await card('studio').getByText('Manage').click();
+  await click('Try the failed files again');
+  await toast.getByText('1 file asked for again.').waitFor();
+  const { download } = store.one<{ download: string }>(
+    "SELECT download FROM messages WHERE account='studio' AND id='m53'",
+  )!;
+  assert.equal(download, 'pending');
+  await card('studio').getByText('Downloading 1 file…').waitFor();
+  const waits = (error: string) =>
+    store.run(
+      "UPDATE messages SET data=json_set(data,'$.media.error',?) WHERE account='studio' AND id='m53'",
+      error,
+    );
+  waits('waiting for space');
+  await round(page);
+  await card('studio').getByText('Waiting for space for 1 file').waitFor();
+  waits('waiting for the phone');
+  await round(page);
+  await card('studio').getByText('Waiting for the phone to send 1 older file').waitFor();
+  await card('studio').getByText('Manage').click();
+  await dialog.getByText('The ones that wait for the phone come a few per minute').waitFor();
+  // The dialog goes on telling what happens, and keeps what is being typed.
+  await dialog.getByLabel('Space limit in GB').fill('7');
+  await dialog.getByText(/^58 messages/).waitFor();
+  await hooks.studio!.receive(incoming('one more', 'One more'));
+  await dialog.getByText(/^59 messages/).waitFor();
+  await api.call('owner', 'sync.pause', { account: 'studio' });
+  await dialog.getByText('New messages wait until you resume.').waitFor();
+  assert.equal(await dialog.getByRole('button', { name: 'Pause' }).count(), 0);
+  assert.equal(await dialog.getByLabel('Space limit in GB').inputValue(), '7');
+  await dialog.getByRole('button', { name: 'Resume' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  // The keyboard stays where it was while the cards change.
+  const manage = card('personal').getByText('Manage');
+  await manage.focus();
+  sessions.tick();
+  await card('studio').getByText('Up to date').waitFor();
+  assert.ok(await manage.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press('Enter');
+  await dialog.getByText('Files and space').waitFor();
+  await page.keyboard.press('Escape');
+  assert.ok(await manage.evaluate((node) => node === document.activeElement));
+  hooks.personal!.stopped(true, 'The phone disconnected this device.');
+  await round(page);
+  await card('personal').getByRole('button', { name: 'Sign in' }).waitFor();
+  assert.ok(await manage.evaluate((node) => node === document.activeElement));
+});
+
+test('an account is added by a code on the phone or by answering questions', async (t) => {
+  const { page, click, card, chats, dialog, toast, selected, hooks, errors } = await open(t);
+  const next = (label: string, value: string) => dialog.getByLabel(label, { exact: true }).fill(value);
+  await click('Add account');
+  await dialog.getByText('Links like WhatsApp Web').click();
+  // The suggested name is ready to be typed over.
+  assert.equal(await page.evaluate(() => getSelection()!.toString()), 'whatsapp');
+  await page.keyboard.type('studio');
+  await page.keyboard.press('Enter');
+  await dialog.getByText('Another account already has this name.').waitFor();
+  await next('Name', 'phone');
+  await page.keyboard.press('Enter');
+  await dialog.getByRole('img', { name: 'QR code' }).waitFor();
+  await click('Close');
+  await chats('phone');
+  await click('Manage account');
+  await dialog.getByRole('button', { name: 'Sign in' }).click();
+  await dialog.getByRole('img', { name: 'QR code' }).waitFor();
+  await click('Use the phone number instead');
+  await next('Phone number', '555');
+  await click('Get a code');
+  await dialog.getByText('Enter the phone number with + and country code.').waitFor();
+  await next('Phone number', '+1 (202) 555-0111');
+  await page.keyboard.press('Enter');
+  await dialog.getByText('ABCD-EFGH').waitFor();
+  hooks.phone!.ready('phone-id');
+  await toast.getByText('Connected. Earlier messages come in the background.').waitFor();
+  // The screen that asked for the login stays.
+  await page.getByText('Select a conversation').waitFor();
+  assert.equal(await selected.textContent(), 'phone');
+  await click('Accounts');
+  await card('phone').getByText('Up to date').waitFor();
+  await click('Add account');
+  await dialog.getByText('Needs your own Telegram API').click();
+  await click('Continue');
+  await next('API ID', '12345');
+  await next('API hash', 'a'.repeat(32));
+  await next('Phone number', '+12025550112');
   // The code arrives, and its answer does not.
   let lost = 0;
   await intercept(page, 'pair.answer', async (route) => {
@@ -576,125 +1703,218 @@ test('a slip or a lost answer does not close what is being typed', async (t) => 
     await route.fetch();
     await route.abort();
   });
-  await click('Add account');
-  await dialog.getByLabel('Provider').selectOption('telegram');
-  await dialog.getByLabel('Account alias').fill('travel');
-  await click('Continue to pairing');
-  await dialog.getByLabel('API ID').fill('123');
-  await dialog.getByLabel('API hash').fill('a'.repeat(32));
-  await dialog.getByLabel('Phone number').fill('+12025550100');
-  await click('Start pairing');
-  await dialog.getByLabel('Login code').fill('12345');
   await click('Continue');
+  await next('Login code', '11111');
+  await page.keyboard.press('Enter');
   await dialog.getByText('Telegram did not accept this code. Try again.').waitFor();
-  await dialog.getByLabel('Two-step verification').fill('secret');
-  await click('Continue');
-  await page.getByText('Connected. History will sync in the background.').waitFor();
+  await next('Two-step verification', 'secret');
+  await page.keyboard.press('Enter');
+  await card('telegram').getByText('Up to date').waitFor();
   assert.deepEqual(errors, []);
 });
 
 test('account changes and local cleanup require a reviewed preview', async (t) => {
-  const { start, store } = await fixture(t);
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  page.setDefaultTimeout(10000);
-  const dialog = page.locator('dialog');
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
-  const manage = (id: string) => page.locator('.account').filter({ hasText: id }).getByText('Manage').click();
-  const open = async (id: string) => {
-    await page.locator('.account').filter({ hasText: id }).getByText('Open chats').click();
-    await page.locator('.contact').filter({ hasText: 'Alex Kim' }).click();
-  };
+  const { page, card, click, chats, box, dialog, toast, store } = await open(t);
+  const manage = (id: string) => card(id).getByText('Manage').click();
   const doubt = page.getByText(/Not confirmed. It may have been sent/);
-  await page.goto(await start());
-  await open('studio');
-  await page.getByLabel('Message', { exact: true }).fill('uncertain');
-  await page.getByLabel('Message', { exact: true }).press('Enter');
+  await chats('studio', 'Alex Kim');
+  await box.fill('uncertain');
+  await box.press('Enter');
   await doubt.waitFor();
-  await click('Back to accounts');
+  await page.reload();
+  await doubt.waitFor();
+  await click('Accounts');
   await click('Settings');
-  await click('Access profiles');
+  await click('Access for other programs');
   await click('Add profile');
-  await dialog.getByPlaceholder('Profile name').fill('editor');
-  await dialog.getByPlaceholder('account-a, account-b').fill('studio');
-  await click('Review access');
-  await click('Save profile');
-  await page.getByText('Profile saved.').waitFor();
+  await click('Save');
+  await dialog.getByText('Enter a name.').waitFor();
+  const name = dialog.getByLabel('Name', { exact: true });
+  await name.fill('../editor');
+  await dialog.getByLabel('Send messages').check();
+  await dialog.getByLabel('studio').check();
+  await click('All chats');
+  await dialog.getByLabel('Search').fill('maya');
+  await dialog.getByLabel('Sam Rivera').waitFor({ state: 'detached' });
+  await dialog.getByLabel('Maya Chen').check();
+  await click('Done');
+  await dialog.getByText('Only 1 chat').waitFor();
+  // Who tries all accounts and gives up has only the ones chosen before.
+  const every = dialog.getByLabel('All accounts, also future ones');
+  await every.check();
+  assert.equal(await dialog.getByLabel('weekend').isChecked(), true);
+  await every.uncheck();
+  assert.equal(await dialog.getByLabel('weekend').isChecked(), false);
+  assert.equal(await dialog.getByLabel('studio').isChecked(), true);
+  // A refusal of the service keeps everything typed.
+  await click('Save');
+  await dialog.locator('.error').waitFor();
+  assert.equal(await dialog.getByLabel('Send messages').isChecked(), true);
+  await name.fill('editor');
+  await name.press('Enter');
+  await toast.getByText('Profile saved.').waitFor();
+  assert.deepEqual(access('editor').chats, { studio: ['room-3'] });
+  await click('Settings');
+  await click('Access for other programs');
+  await dialog.getByText('Read messages · Send messages').click();
+  await dialog.getByText('Only 1 chat').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement!.textContent), 'Edit profile');
+  await dialog.getByLabel('All accounts, also future ones').check();
+  assert.equal(await dialog.getByLabel('weekend').isDisabled(), true);
+  await click('Save');
+  await toast.getByText('Profile saved.').waitFor();
+  const saved = access('editor');
+  assert.deepEqual([saved.accounts, saved.chats], [['*'], { studio: ['room-3'] }]);
+  // The limits of an account that no longer exists can be left out.
+  setProfile('editor', { ...saved, chats: { studio: ['room-3'], gone: ['room-0'] } });
+  await click('Settings');
+  await click('Access for other programs');
+  await dialog.getByText('Read messages · Send messages').click();
+  await click('Save');
+  await dialog.getByText('There is no account gone. Leave it out of this profile.').waitFor();
+  await every.uncheck();
+  await every.check();
+  await dialog.getByLabel('gone').uncheck();
+  // Trying other choices does not bring it back.
+  await every.uncheck();
+  assert.equal(await dialog.getByLabel('gone').isChecked(), false);
+  await every.check();
+  await click('Save');
+  await toast.getByText('Profile saved.').waitFor();
+  assert.deepEqual(access('editor').chats, { studio: ['room-3'] });
+  // What a profile reaches comes first, also what is no longer here, and Enter only searches.
+  setProfile('editor', { ...saved, accounts: ['studio'], chats: { studio: ['room-0', 'left'] } });
+  await click('Settings');
+  await click('Access for other programs');
+  await dialog.getByText('Read messages · Send messages').click();
+  await dialog.getByLabel('Download files').check();
+  await click('Only 2 chats');
+  const boxes = dialog.locator('.chat-list label');
+  await boxes.nth(4).waitFor();
+  assert.deepEqual((await boxes.allInnerTexts()).slice(0, 2), ['Project team', 'left (gone)']);
+  assert.equal(await dialog.locator('.chat-list input:checked').count(), 2);
+  await dialog.getByLabel('Search').fill('sam');
+  await dialog.getByLabel('Search').press('Enter');
+  await dialog.getByLabel('Maya Chen').waitFor({ state: 'detached' });
+  await dialog.getByLabel('Sam Rivera').check();
+  await dialog.getByLabel('Search').fill('');
+  await dialog.getByLabel('left (gone)').uncheck();
+  await click('Done');
+  // Who only thinks about deleting it loses nothing.
+  await click('Delete');
+  await dialog.getByText('Delete editor?').waitFor();
+  await click('Cancel');
+  assert.equal(await dialog.getByLabel('Download files').isChecked(), true);
+  await click('Save');
+  await toast.getByText('Profile saved.').waitFor();
+  assert.deepEqual(access('editor').chats, { studio: ['room-0', 'room-2'] });
   await manage('studio');
-  await click('Rename alias');
-  await dialog.getByPlaceholder('New alias').fill('studio-two');
-  await click('Preview rename');
+  await click('Rename');
+  await dialog.getByLabel('New name').fill('studio-two');
+  await click('Continue');
   await dialog.getByText('Rename account?').waitFor();
   assert.equal(store.account('studio').id, 'studio');
   await click('Rename');
-  await page.locator('.alias').getByText('studio-two', { exact: true }).waitFor();
+  await card('studio-two').waitFor();
   // The doubt about a message goes along, and stays after the page is loaded again.
   await page.reload();
-  await open('studio-two');
+  await chats('studio-two', 'Alex Kim');
   await doubt.waitFor();
-  await click('Back to accounts');
+  await click('Accounts');
   await manage('studio-two');
-  await click('Clean archive');
-  await dialog.getByLabel('Older than (UTC)').fill('1d');
-  await click('Preview cleanup');
-  await dialog.getByText('Delete local content?').waitFor();
-  await click('Cancel');
-  assert.equal(store.usage('studio-two').messages, 58);
-  await manage('studio-two');
-  await click('Pause');
+  await click('Delete old messages or files');
+  await dialog.getByLabel('Older than').selectOption('date');
+  await dialog.getByLabel('Before this date (UTC)').fill(new Date().toISOString().slice(0, 10));
   await click('Continue');
-  await page.locator('.account').filter({ hasText: 'studio-two' }).getByText('Paused').waitFor();
-  await manage('studio-two');
+  await dialog.getByText('Delete from this archive?').waitFor();
+  await dialog.getByText('This cannot be undone.').waitFor();
+  // Enter is only for safe answers.
+  await page.keyboard.press('Enter');
+  await dialog.getByLabel('Older than').waitFor();
+  assert.equal(store.usage('studio-two').messages, 58);
+  await click('Back');
   await click('Remove account');
-  await dialog.getByLabel('Type the alias to confirm').fill('studio-two');
+  const confirm = dialog.getByLabel('Type studio-two to confirm');
+  // A phone would begin it with a capital.
+  assert.equal(await confirm.getAttribute('autocapitalize'), 'none');
+  await confirm.fill('studio-two');
   await dialog.getByRole('button', { name: 'Remove account', exact: true }).click();
-  await page
-    .locator('.account')
-    .filter({ hasText: 'studio-two' })
-    .getByText('Offline', { exact: true })
-    .waitFor();
+  await card('studio-two').getByText('Disconnected. Its messages stay here.').waitFor();
   assert.equal(store.usage('studio-two').messages, 58);
 });
 
 test('an inbox is added, read and cleaned without any way to send', async (t) => {
-  const { start } = await fixture(t);
+  const { page, card, click, contact, bubbles, dialog, toast, errors } = await open(t);
   const mail = await new ImapServer().listen(t);
   const shop = { name: 'Example shop', from: 'shop@example.org' };
   mail.deliver({ ...shop, subject: 'Invoice for January', at: Date.now() - 60000 });
   mail.deliver({ ...shop, subject: 'Removed elsewhere' });
-  const browser = await chromium.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 1180, height: 760 } });
-  page.setDefaultTimeout(10000);
-  const errors: string[] = [];
-  page.on('pageerror', (err) => errors.push(err.message));
-  const dialog = page.locator('dialog');
-  const click = (name: string) => page.getByRole('button', { name, exact: true }).first().click();
-  await page.goto(await start());
   await click('Add account');
-  await dialog.getByLabel('Provider').selectOption('email');
-  assert.equal(await dialog.getByLabel('History in days').inputValue(), '0');
-  await dialog.getByLabel('Account alias').fill('receipts');
-  await click('Continue to pairing');
+  await dialog.getByText('Copies an inbox').click();
+  assert.equal(await dialog.getByLabel('Messages to bring').inputValue(), '0');
+  assert.equal(await dialog.getByLabel('Name').inputValue(), 'email');
+  await dialog.getByLabel('Name').fill('receipts');
+  await dialog.getByLabel('Name').press('Enter');
   await dialog.getByLabel('IMAP server').fill(mail.address);
   await dialog.getByLabel('User').fill(mail.user);
-  await dialog.getByLabel('Password').fill(mail.password);
+  await dialog.getByLabel('Password').fill('wrong');
   await click('Connect');
-  await page.locator('.account').filter({ hasText: 'receipts' }).getByText('Open chats').click();
-  await page.locator('.contact').filter({ hasText: 'Example shop <shop@example.org>' }).click();
-  await page.getByText('Invoice for January').waitFor();
+  await dialog.getByText('The server refused this user or password.').waitFor();
+  await click('Try again');
+  assert.equal(await dialog.getByLabel('User').inputValue(), mail.user);
+  await dialog.getByLabel('Password').fill(mail.password);
+  await dialog.getByLabel('Password').press('Enter');
+  await card('receipts').getByText('Up to date').waitFor();
+  await card('receipts').getByText('Open chats').click();
+  await contact('Example shop <shop@example.org>').click();
+  await bubbles.getByText('Invoice for January').waitFor();
   for (const name of ['New message', 'Send', 'Attach file', 'Reply'])
     assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0);
   mail.expunge(2);
   await page.getByText('No longer in the inbox.').waitFor();
-  assert.ok(await page.getByText('Removed elsewhere').isVisible());
-  await page.locator('.bubble').first().getByRole('button', { name: 'Delete email' }).click();
+  assert.ok(await bubbles.getByText('Removed elsewhere').isVisible());
+  await bubbles.first().getByRole('button', { name: 'Delete email' }).click();
   await dialog.getByText('Subject: Invoice for January').waitFor();
   assert.equal(mail.trash.length, 0);
   await dialog.getByRole('button', { name: 'Delete email', exact: true }).click();
-  await page.getByText('Email deleted.').waitFor();
-  assert.equal(await page.getByText('Invoice for January').count(), 0);
+  await toast.getByText('Email deleted.').waitFor();
+  assert.equal(await bubbles.getByText('Invoice for January').count(), 0);
   assert.equal(mail.trash.length, 1);
+  // The only email of someone leaves an empty conversation, and nothing broken.
+  mail.deliver({ name: 'Once', from: 'once@example.org', subject: 'Only one' });
+  await contact('Once <once@example.org>')
+    .getByText(/^Only one/)
+    .waitFor();
+  // A question that comes late is not about the sender who is open now.
+  const arrive = await hold(page, 'messages.delete');
+  await click('Delete email');
+  await contact('Once <once@example.org>').click();
+  await bubbles.locator('.subject').getByText('Only one').waitFor();
+  await arrive();
+  assert.ok(await dialog.isHidden());
+  await contact('Once <once@example.org>').focus();
+  await page.keyboard.press('Enter');
+  await bubbles.getByText('Only one').waitFor();
+  assert.ok(await page.locator('.feed').evaluate((node) => node === document.activeElement));
+  await click('Delete email');
+  await dialog.getByRole('button', { name: 'Delete email', exact: true }).click();
+  await page.getByText('No saved messages.').waitFor();
+  await round(page);
+  await round(page);
+  assert.equal(await page.locator('#connection').innerText(), 'Live');
+  assert.ok(await page.locator('#notice').isHidden());
+  // The mailbox moves to another server.
+  const other = await new ImapServer().listen(t);
+  mail.refusal = '[UNAVAILABLE] Busy';
+  for (const { socket } of mail.sessions) socket.destroy();
+  await click('Accounts');
+  await card('receipts').getByText('No connection. Trying again by itself.').waitFor();
+  await card('receipts').getByText('Manage').click();
+  await click('Change the server or the password');
+  await dialog.getByLabel('IMAP server').fill(other.address);
+  await dialog.getByLabel('User').fill(other.user);
+  await dialog.getByLabel('Password').fill(other.password);
+  await click('Connect');
+  await toast.getByText('Connected.').waitFor();
   assert.deepEqual(errors, []);
 });

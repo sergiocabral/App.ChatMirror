@@ -1,34 +1,30 @@
 import {
   $,
-  el,
-  button,
+  attempt,
   call,
   closeDialog,
-  openDialog,
+  dialogBack,
+  el,
   icon,
-  providerIcon,
-  titleCase,
-  row,
-  stack,
-  space,
-  toast,
   muted,
-  bytes,
-  count,
-  status,
-  hint,
-  empty,
-  modal,
   notify,
+  openDialog,
+  settle,
+  stack,
+  tell,
 } from './ui.js';
-import './outbox.js';
+import { adopt } from './outbox.js';
+import { overview } from './accounts.js';
 import { administration } from './admin.js';
 import { conversation } from './chat.js';
 
 const main = document.querySelector('main');
 let accounts = [],
+  cards,
   active,
-  last = '',
+  change,
+  // The rounds without an answer, one after the other.
+  misses = 0,
   stopped = false,
   busy = false;
 function theme(value) {
@@ -63,122 +59,84 @@ function end() {
   $('topbar').hidden = true;
   $('notice').hidden = true;
 }
-const admin = administration({ refresh: () => refresh(true), stop: end, accounts: () => accounts });
-$('settings').onclick = () => admin.settings().catch((e) => toast(e.message, true));
-const card = (a) => {
-  const title = el('h2', 'alias', a.id);
-  const details = el('div', 'identity', el('span', 'provider-name', titleCase(a.provider)), title);
-  const metric = (n, label) => el('div', 'metric', el('strong', '', count(n)), el('span', 'muted', label));
-  const metrics = el(
-    'div',
-    'metrics',
-    metric(a.messages, 'Messages'),
-    metric(a.pending, 'Pending files'),
-    metric(a.failed, 'Failed files'),
-  );
-  const usage = row(
-    icon('storage'),
-    el('span', '', bytes(a.size) + ' used'),
-    space(),
-    el('span', 'muted', a.quota ? bytes(a.quota) + ' quota' : 'No limit'),
-  );
-  usage.classList.add('usage');
-  const history = row(
-    icon(a.syncing ? 'sync' : 'clock'),
-    a.syncing ? 'Importing history' : a.last ? 'Synced ' + whenShort(a.last) : 'History idle',
-  );
-  history.classList.add('history');
-  const actions = row(
-    button('Manage', () => admin.account(a), 'secondary', 'filter'),
-    space(),
-    button('Open chats', () => open(a.id), 'accent', 'arrow'),
-  );
-  return el(
-    'article',
-    'account card',
-    row(providerIcon(a.provider), details, status(a)),
-    metrics,
-    usage,
-    history,
-    a.issue && hint(a.issue),
-    a.folder && muted('Folder: ' + a.folder),
-    space(),
-    actions,
-  );
-};
-const whenShort = (at) =>
-  new Date(at).toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-  });
-function nav(chats) {
+const admin = administration({
+  refresh,
+  stop: end,
+  accounts: () => accounts,
+  open: (key) => go({ account: key }),
+});
+$('settings').onclick = () => attempt(admin.settings);
+
+// The accounts with something to read. Names change and even go to another account, so everything here goes by
+// the key. Before the first login, the key is the name.
+const readable = () => accounts.filter((a) => a.status !== 'files only');
+const find = (key) => readable().find((a) => a.key === key || a.id === key);
+
+// Each screen has its place in the history of the browser. The address never tells which one.
+const narrow = matchMedia('(max-width: 780px)');
+const here = () => history.state ?? {};
+function show(place) {
+  draw(place);
+  if (change !== undefined) settle();
+}
+function draw({ account, chat }) {
+  const a = find(account);
   for (const k of ['home', 'chats'])
-    $(k).setAttribute('aria-current', (k === 'chats') === chats ? 'page' : 'false');
-}
-function overview() {
-  nav(false);
-  main.className = 'overview';
-  const n = accounts.filter((r) => r.status === 'connected').length;
-  const heading = el(
-    'div',
-    'heading',
-    el(
-      'div',
-      '',
-      row(el('h1', '', 'Accounts'), el('span', 'total', accounts.length)),
-      muted(
-        accounts.length
-          ? n +
-              ' of ' +
-              accounts.length +
-              ' connected · ' +
-              count(accounts.reduce((v, a) => v + a.messages, 0)) +
-              ' saved messages'
-          : 'Connect WhatsApp, Telegram or an email inbox to start your archive.',
-      ),
-    ),
-    button('Add account', admin.add, 'primary', 'plus'),
-  );
-  const list = el('section', 'grid', ...accounts.map(card));
-  if (!accounts.length)
-    list.append(
-      el(
-        'div',
-        'card welcome',
-        row(providerIcon('whatsapp'), providerIcon('telegram'), providerIcon('email')),
-        el('h2', '', 'Your accounts will appear here'),
-        muted('Link your first account to browse messages and manage synchronization.'),
-      ),
-    );
-  main.replaceChildren(heading, list);
-}
-function home() {
-  active?.destroy();
-  active = undefined;
-  overview();
-}
-function open(id) {
-  closeDialog();
-  const a = accounts.find((x) => x.id === id);
+    $(k).setAttribute('aria-current', (k === 'chats') === !!a ? 'page' : 'false');
   if (!a) {
-    home();
+    active?.destroy();
+    active = undefined;
+    cards ??= overview({
+      main,
+      add: admin.add,
+      manage: admin.account,
+      open: (key) => go({ account: key }),
+      act: admin.act,
+    });
+    cards.show(accounts);
     return;
   }
-  active?.destroy();
-  nav(true);
-  main.className = 'workspace';
-  active = conversation({
-    account: a,
-    accounts,
-    main,
-    open,
-    home,
-    manage: () => admin.account(accounts.find((x) => x.id === id)),
-  });
-  active.refresh().catch((e) => toast(e.message, true));
+  cards = undefined;
+  if (a.key !== account) history.replaceState({ ...here(), account: a.key }, '');
+  localStorage.setItem('account', a.key);
+  if (active?.key !== a.key) {
+    active?.destroy();
+    main.className = 'workspace';
+    active = conversation({
+      account: a,
+      accounts: readable(),
+      main,
+      home,
+      open: (key) => go({ account: key }, true),
+      manage: () => admin.account(a.key),
+      // On a wide screen the list stays beside the conversation, so both are one screen.
+      chosen: ({ id, target, label, kind, last }) =>
+        go(
+          { account: a.key, chat: { id, target, label, kind, last } },
+          !narrow.matches || !!here().chat,
+          true,
+        ),
+      leave: () => (here().depth > 1 ? history.back() : go({ account: a.key }, true)),
+    });
+  }
+  const same = chat && active.chat && (active.chat.id ?? active.chat.target) === (chat.id ?? chat.target);
+  if (!same) void attempt(() => (chat ? active.choose(chat, { restored: true }) : active.list()));
 }
+function go(place, replace = false, shown = false) {
+  const { depth = 0 } = here();
+  const state = { ...place, depth: replace ? depth : depth + 1 };
+  history[replace ? 'replaceState' : 'pushState'](state, '');
+  if (!shown) show(state);
+}
+function home() {
+  closeDialog();
+  const { depth = 0 } = here();
+  if (depth) history.go(-depth);
+  else show({});
+}
+addEventListener('popstate', ({ state }) => {
+  if (!dialogBack(state) && !stopped) show(state ?? {});
+});
 // Messages keep leaving after the person moves on to another screen.
 document.addEventListener('outbox', ({ detail: e }) => {
   if (stopped || active?.shows(e)) return;
@@ -188,40 +146,58 @@ document.addEventListener('outbox', ({ detail: e }) => {
 });
 $('home').onclick = $('brand').onclick = home;
 $('chats').onclick = () => {
-  if (active || !accounts.length) return;
-  if (accounts.length === 1) return open(accounts[0].id);
-  modal(
-    'Choose an account',
-    stack(...accounts.map((a) => button(a.id, () => open(a.id), 'choice', a.provider))),
-  );
+  if (active) {
+    // From a conversation on a phone, to the list.
+    if (narrow.matches && active.chat) here().depth > 1 ? history.back() : go({ account: active.key }, true);
+    return;
+  }
+  const a = find(localStorage.getItem('account')) ?? readable().find((x) => x.messages) ?? readable()[0];
+  if (a) go({ account: a.key });
+  else admin.add();
 };
-async function refresh(force = false) {
-  if (stopped || (!force && (busy || document.hidden || openDialog()))) return;
+async function refresh() {
+  if (stopped) return;
   busy = true;
   try {
-    const rows = await call('accounts.list');
+    const now = await call('overview');
     if (stopped) return;
     $('connection').className = 'badge online';
-    $('connection').textContent = 'Live';
+    tell($('connection'), 'Live');
+    const first = change === undefined,
+      changed = now.change !== change;
+    accounts = now.accounts;
+    accounts.forEach(adopt);
+    admin.update();
+    const current = active && find(active.key);
+    if (current && current.key === active.key) await active.refresh(current, readable(), changed);
+    // Its account is gone, or has just signed in.
+    else if (first || active) {
+      // An open question is about the account that is gone.
+      if (!current && openDialog()) closeDialog();
+      show(here());
+    } else cards?.show(accounts);
+    change = now.change;
+    misses = 0;
     $('notice').hidden = true;
-    accounts = rows;
-    const current = accounts.find((a) => a.id === active?.id);
-    if (active && current) await active.refresh(current, accounts);
-    else if (active || force || JSON.stringify(rows) !== last) home();
-    last = JSON.stringify(rows);
   } catch (e) {
     if (stopped) return;
-    $('connection').className = 'badge';
-    $('connection').textContent = 'Offline';
-    $('notice').textContent = e.updated
-      ? e.message
-      : 'Could not refresh. Check the SSH tunnel and service. Displayed data may be out of date.';
+    // A single lost answer moves nothing on the page. The next round tells.
+    if (!e.rejected && !misses++ && change !== undefined) return;
+    // A refusal is an answer too.
+    if (!e.rejected || e.updated) {
+      $('connection').className = 'badge';
+      tell($('connection'), 'Offline');
+    }
+    tell($('notice'), e.rejected ? e.message : 'No answer from ChatMirror. What you see may be out of date.');
     $('notice').hidden = false;
-    if (!last) main.replaceChildren(empty('Waiting for the local service…'));
+    if (change === undefined) main.replaceChildren(el('p', 'empty', 'Waiting for ChatMirror…'));
   } finally {
     busy = false;
   }
 }
-await refresh(true);
-setInterval(() => refresh(), 4000);
-document.addEventListener('visibilitychange', () => refresh());
+await refresh();
+const poll = () => {
+  if (!busy && !document.hidden) void refresh();
+};
+setInterval(poll, 3000);
+document.addEventListener('visibilitychange', poll);

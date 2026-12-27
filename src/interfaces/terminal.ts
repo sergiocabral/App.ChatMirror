@@ -30,7 +30,18 @@ export function accountBlock(r: Status, columns = process.stdout.columns || 80) 
     detail(r.provider + ' · ' + r.status),
     detail('History · ' + (r.syncing ? 'importing' : 'idle')),
     detail(r.messages + ' saved messages'),
-    detail('Attachments · ' + r.pending + ' pending, ' + r.failed + ' failed'),
+    detail(
+      'Attachments · ' +
+        [
+          r.pending + ' pending',
+          r.waitingForSpace && r.waitingForSpace + ' of them wait for space',
+          r.waitingForPhone && r.waitingForPhone + ' of them wait for the phone',
+          r.failed + ' failed',
+          r.gone && r.gone + ' no longer available',
+        ]
+          .filter(Boolean)
+          .join(', '),
+    ),
     ...(r.issue ? [detail('Warning · ' + r.issue)] : []),
     ...(r.status === 'folder missing' && r.root ? [detail('Folder · ' + r.root)] : []),
   ].join('\n');

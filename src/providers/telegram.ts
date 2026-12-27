@@ -22,6 +22,7 @@ import {
   clean,
   dayMs,
   inTime,
+  Gone,
   Later,
   LoginRequired,
   Refused,
@@ -171,7 +172,7 @@ export function telegramRefusal(e: unknown) {
 }
 // A wait asked during a download holds every other one too.
 function postpone(e: unknown): never {
-  throw tl.RpcError.is(e) && delay(e) ? new Later(delay(e) * 1000, true) : e;
+  throw tl.RpcError.is(e) && delay(e) ? new Later(delay(e) * 1000) : e;
 }
 const ended = (code: number, text: string) =>
   (code === 401 && text !== 'SESSION_PASSWORD_NEEDED') || text === 'AUTH_KEY_DUPLICATED';
@@ -455,7 +456,7 @@ export class Telegram implements Client {
   async download(m: Message) {
     const [source] = await this.tg.getMessages(Number(m.chat.id), Number(m.id)).catch(postpone);
     const media = source && telegramMessage(source)?.media && source.media;
-    check(media instanceof FileLocation, 'Attachment unavailable.');
+    if (!(media instanceof FileLocation)) throw new Gone('Attachment unavailable.');
     const chunks = this.tg.downloadAsIterable(media);
     return (async function* () {
       try {

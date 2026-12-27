@@ -1,14 +1,16 @@
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { check, providerNames, PublicError, type Account, type Provider, validId } from './model.ts';
+import { check, fold, providerNames, PublicError, type Account, type Provider, validId } from './model.ts';
 import { home, initStorage, real } from './disk.ts';
 import { recover } from './maintenance.ts';
 
+type Totals = 'size' | 'messages' | 'pending' | 'waitingForSpace' | 'waitingForPhone' | 'failed' | 'gone';
 export class Store {
   settings = initStorage();
   db = new DatabaseSync(path.join(home(), 'database.sqlite'));
   constructor() {
+    this.db.function('fold', { deterministic: true }, (text) => (typeof text === 'string' ? fold(text) : ''));
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
  CREATE TABLE IF NOT EXISTS accounts(
   id TEXT PRIMARY KEY COLLATE NOCASE, provider TEXT NOT NULL, identity TEXT NOT NULL DEFAULT '',
@@ -34,8 +36,7 @@ export class Store {
  CREATE TABLE IF NOT EXISTS consolidation_preview(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,digest TEXT,token TEXT,expires INTEGER);
  CREATE TABLE IF NOT EXISTS unified(account TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE);
  CREATE TABLE IF NOT EXISTS chat_addresses(account TEXT REFERENCES accounts(id) ON DELETE CASCADE,phone TEXT NOT NULL,lid TEXT NOT NULL,PRIMARY KEY(account,phone),UNIQUE(account,lid));
- CREATE TABLE IF NOT EXISTS maintenance(id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,done INTEGER NOT NULL);
- PRAGMA user_version=1;`);
+ CREATE TABLE IF NOT EXISTS maintenance(id INTEGER PRIMARY KEY CHECK(id=1),plan TEXT NOT NULL,done INTEGER NOT NULL);`);
     // Earlier versions ignore these tables, so going back stays possible. A rename there updates them too.
     const owner = 'account TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE ON UPDATE CASCADE';
     this.db
@@ -43,7 +44,31 @@ export class Store {
  CREATE INDEX IF NOT EXISTS arrived ON arrivals(account,seq);
  CREATE TABLE IF NOT EXISTS history(${owner},chat TEXT NOT NULL,since INTEGER NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(account,chat));
  CREATE TABLE IF NOT EXISTS attempts(${owner},chat TEXT NOT NULL,id TEXT NOT NULL,tries INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(account,chat,id));`);
+    // Earlier versions always write 1 here, so what they add is looked at again.
+    if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version < 2)
+      this.tx(() => this.review());
     recover(this);
+  }
+  // Earlier versions missed who wrote the group messages in the past of some phones. The pages of WhatsApp also
+  // get the names of people.
+  private review() {
+    for (const { id } of this.accounts()) this.askAuthors(id);
+    this.db.exec(
+      "UPDATE pages SET dirty=1 WHERE account IN (SELECT id FROM accounts WHERE provider='whatsapp')",
+    );
+    // What an earlier version left in the queue has no author either, so the next start looks again.
+    if (!this.one('SELECT 1 FROM arrivals WHERE failed=0 LIMIT 1')) this.db.exec('PRAGMA user_version=2');
+  }
+  // Read the past of these groups again, from the message after the last one without an author.
+  askAuthors(account: string) {
+    this.run(
+      `INSERT INTO history(account,chat,since,until) SELECT account,chat,
+ coalesce((SELECT min(at) FROM messages n WHERE n.account=g.account AND n.chat=g.chat AND n.at>g.last),g.last),0
+ FROM (SELECT account,chat,max(at) last FROM messages WHERE account=? AND chat GLOB '*@g.us'
+  AND json_extract(data,'$.senderId') IS NULL AND NOT json_extract(data,'$.mine') GROUP BY chat) g WHERE true
+ ON CONFLICT(account,chat) DO UPDATE SET since=excluded.since`,
+      account,
+    );
   }
   one<T>(sql: string, ...args: SQLInputValue[]) {
     return this.db.prepare(sql).get(...args) as T | undefined;
@@ -134,13 +159,18 @@ export class Store {
       id,
     )!.size;
   }
+  // Of the pending files, some wait for space and some for the phone.
   usage(id: string) {
-    return this.one<{ size: number; messages: number; pending: number; failed: number }>(
+    const waits = "count(*) FILTER(WHERE download='pending' AND json_extract(data,'$.media.error')=?)";
+    return this.one<Record<Totals, number>>(
       `SELECT
  COALESCE((SELECT sum(size) FROM pages WHERE account=?),0)+coalesce(sum(bytes),0) size,
- count(*) messages, count(*) FILTER(WHERE download='pending') pending,
- count(*) FILTER(WHERE download='failed') failed FROM messages WHERE account=?`,
+ count(*) messages, count(*) FILTER(WHERE download='pending') pending, ${waits} waitingForSpace, ${waits} waitingForPhone,
+ count(*) FILTER(WHERE download='failed') failed, count(*) FILTER(WHERE download='gone') gone
+ FROM messages WHERE account=?`,
       id,
+      'waiting for space',
+      'waiting for the phone',
       id,
     )!;
   }

@@ -49,6 +49,10 @@ export type Message = {
   pointer?: string;
 };
 
+// What people type to find something, without case, accents or typographic variants.
+export const fold = (s: string) =>
+  /^[\x20-\x7e]*$/.test(s) ? s.toLowerCase() : s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+
 // Reject damaged metadata during reindex, before a later render tries to format it.
 const date = z.number().int().min(0).max(8.64e15);
 const actor = z.object({ id: z.string().min(1), name: z.string().optional(), at: date.optional() });
@@ -103,7 +107,7 @@ export type FileInput = { path: string; name: string; mime: string };
 export type Outgoing = { chat: Chat; text: string; attachment?: FileInput; reply?: Message };
 export type Hooks = {
   ready: (identity: string) => void;
-  // The oldest message of every chat whose past was not read back to this date yet.
+  // Where to go on in every chat whose past was not read back to this date yet.
   anchors: (since: number) => Message[];
   // A recent message that is not the first of its chat, so the phone must have something before it.
   recent: () => Message | undefined;
@@ -139,7 +143,8 @@ export interface Client {
   resolve(target: string): Promise<Chat>;
   // Throws Refused if nobody will receive it and Uncertain if the provider did not confirm it.
   send(data: Outgoing): Promise<Sent>;
-  download(m: Message): Promise<Readable | AsyncIterable<Uint8Array>>;
+  // Also with the tries so far, or -1 for a file that a person asked for. The fewer, the sooner it goes.
+  download(m: Message, tries?: number): Promise<Readable | AsyncIterable<Uint8Array>>;
   close(logout: boolean): Promise<void>;
 }
 export type Factory = (account: Account, dir: string, hooks: Hooks) => Promise<Client>;
@@ -157,6 +162,8 @@ export class LoginRequired extends PublicError {
 // A connection problem that may pass by itself.
 export class Temporary extends PublicError {}
 export class Refused extends PublicError {}
+// Nobody has this file anymore, so nobody has to ask for it again.
+export class Gone extends PublicError {}
 export class Uncertain extends PublicError {
   sent?: Sent;
   constructor(sent?: Sent) {
@@ -164,14 +171,22 @@ export class Uncertain extends PublicError {
     this.sent = sent;
   }
 }
-// Not a failure. Worth another try after this time, for one file or for the whole account.
+// Who has a file did not answer. This counts as a try, and there is something to say until the next one.
+export class NoAnswer extends Error {
+  meanwhile: string;
+  constructor(message: string, meanwhile: string) {
+    super(message);
+    this.meanwhile = meanwhile;
+  }
+}
+// Not a failure. Worth another try after this time, for the whole account or for one file with its reason.
 export class Later extends Error {
   ms: number;
-  everything: boolean;
-  constructor(ms: number, everything = false) {
+  reason?: string;
+  constructor(ms: number, reason?: string) {
     super('Try again later.');
     this.ms = ms;
-    this.everything = everything;
+    this.reason = reason;
   }
 }
 export function check(ok: unknown, message: string): asserts ok {

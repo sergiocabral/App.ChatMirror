@@ -30,6 +30,8 @@ const paths = {
     'M4 20l1.2-4A9.1 9.1 0 1 1 8 19Z M8.6 7.6q-1.3 1.2-.2 3.5t3.4 3.8q2.8 1.6 4.2.3l.4-1.3-2.6-1.2-1 1a8 8 0 0 1-3-3l.9-1-1-2.3z',
   telegram: 'M21 4 3 11l6 2 9-6-7.5 7 .2 4.7L14 16l4.5 3Z',
   email: 'M3 5h18v14H3ZM3 7l9 6 9-6',
+  play: 'M7 4v16l13-8Z',
+  folder: 'M3 6q0-1 1-1h5l2 3h9q1 0 1 1v9q0 1-1 1H4q-1 0-1-1Z',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
 };
 export const $ = (id) => document.getElementById(id);
@@ -49,6 +51,50 @@ export function icon(key) {
   svg.append(path);
   return svg;
 }
+// Put these nodes in place and leave alone the ones that already are, so that an open photo, a sound or a
+// selection survives an update.
+export function arrange(parent, nodes) {
+  const keep = new Set(nodes);
+  for (const node of [...parent.childNodes]) if (!keep.has(node)) node.remove();
+  let next = parent.firstChild;
+  for (const node of nodes)
+    if (node === next) next = next.nextSibling;
+    else parent.insertBefore(node, next);
+}
+// Show this list of [name, content, make] and make again only what has new content. The function receives the
+// node it made before, to change it instead of replacing it.
+const made = new WeakMap();
+export function pieces(parent, list) {
+  const old = made.get(parent),
+    now = new Map(),
+    focused = document.activeElement;
+  for (const [name, content, make] of list) {
+    if (content === undefined || content === false) continue;
+    const value = JSON.stringify(content),
+      known = old?.get(name);
+    now.set(name, known?.value === value ? known : { value, node: make(known?.node) });
+  }
+  made.set(parent, now);
+  arrange(
+    parent,
+    [...now.values()].map((p) => p.node),
+  );
+  if (focused !== document.activeElement) refocus(focused, old, now);
+  return parent;
+}
+// The keyboard goes on from the same place when what had the focus moved or was made again.
+function refocus(focused, old, now) {
+  const name = [...old.keys()].find((key) => old.get(key).node.contains(focused)),
+    before = old.get(name)?.node,
+    node = now.get(name)?.node;
+  if (!node) return;
+  const words = (n) => n.ariaLabel ?? n.textContent;
+  const same =
+    before === focused || node.contains(focused)
+      ? undefined
+      : [...node.querySelectorAll('button')].find((n) => words(n) === words(focused));
+  (node.contains(focused) ? focused : (same ?? node)).focus({ preventScroll: true });
+}
 export const titleCase = (s) =>
   s === 'whatsapp' ? 'WhatsApp' : s === 'telegram' ? 'Telegram' : s.charAt(0).toUpperCase() + s.slice(1);
 export const providerIcon = (p) => el('span', 'provider ' + p, icon(p));
@@ -59,37 +105,62 @@ export function bytes(n) {
     n /= 1024;
     i++;
   }
-  return Number(n.toFixed(1)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB'][i];
+  return Number(n.toFixed(n < 10 ? 1 : 0)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
 }
+export const plural = (n, one, many = one + 's') => count(n) + ' ' + (n === 1 ? one : many);
+export const date = (at) => new Date(at).toLocaleDateString(undefined, { dateStyle: 'medium' });
 export const when = (at) =>
   new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-export const status = (a) =>
-  el(
-    'span',
-    'badge ' + (a.status === 'connected' ? 'online' : a.status === 'paused' ? 'idle' : ''),
-    titleCase(a.status),
-  );
 export const row = (...items) => el('div', 'row', ...items);
 export const stack = (...items) => el('div', 'stack', ...items);
 export const muted = (text) => el('p', 'muted', text);
 export const hint = (text) => el('div', 'hint', icon('warning'), el('span', '', text));
 export const empty = (text) => el('p', 'empty', text);
+// What a short list of names leaves out.
+export const others = (shown, total) => [
+  'others',
+  total > shown && [shown, total],
+  () => muted(count(shown) + ' of ' + count(total) + '. Keep typing to find the others.'),
+];
 export const space = () => el('span', 'spacer');
+// Do what a person asked for, and say there what went wrong. After a slow answer the person may be somewhere
+// else, so the function also receives a way to know.
+export async function attempt(fn, ...args) {
+  const here = stay();
+  try {
+    await fn(here, ...args);
+  } catch (e) {
+    (here() ? toast : notify)(e.message, true);
+  }
+}
 export function button(label, fn, cls = '', glyph) {
   const b = el('button', cls, glyph && icon(glyph), label);
   b.type = 'button';
+  // A disabled button would lose the focus while it works.
   b.onclick = async (e) => {
-    if (b.disabled) return;
-    b.disabled = true;
-    try {
-      await fn(e);
-    } catch (err) {
-      toast(err.message, true);
-    } finally {
-      b.disabled = false;
-    }
+    if (b.ariaBusy === 'true' || b.ariaDisabled === 'true') return;
+    b.ariaBusy = 'true';
+    // What failed before says nothing about this try.
+    const old = b.closest('dialog')?.querySelector('.error');
+    if (old) old.hidden = true;
+    await attempt(fn, e);
+    b.ariaBusy = 'false';
+    settle();
   };
   return b;
+}
+// What was still being pressed when this button came is not meant for it.
+export function calm(b) {
+  b.ariaDisabled = 'true';
+  setTimeout(() => {
+    b.ariaDisabled = 'false';
+  }, 500);
+  return b;
+}
+// The keyboard goes on from the same screen when what had the focus is gone.
+export function settle() {
+  if (document.activeElement === document.body && !dialog.open)
+    (document.querySelector('.feed') ?? main).focus({ preventScroll: true });
 }
 export function tool(label, glyph, fn, cls = '') {
   const b = button('', fn, 'square ' + cls, glyph);
@@ -105,9 +176,13 @@ export function select(options, value) {
     o.value = v;
     node.append(o);
   }
-  node.value = value;
+  if (value !== undefined) node.value = value;
   return node;
 }
+// How a search compares: without accents or capitals, like the service.
+export const fold = (s) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+// The name of a file cannot hide its ending by turning the direction of the text.
+export const bare = (name) => name.replace(/\p{Bidi_Control}/gu, '');
 export const field = (text, input) => el('label', 'field', el('span', '', text), input);
 export function input(type, placeholder = '', value = '') {
   const i = el('input');
@@ -115,6 +190,9 @@ export function input(type, placeholder = '', value = '') {
   i.placeholder = placeholder;
   i.value = value;
   i.autocomplete = 'off';
+  // A phone would begin a name or an address with a capital.
+  i.autocapitalize = 'none';
+  i.setAttribute('autocorrect', 'off');
   if (type === 'number') {
     i.min = '0';
     i.step = '1';
@@ -126,30 +204,102 @@ export function checkBox(text, on = false) {
   i.checked = on;
   return [i, el('label', 'check', i, text)];
 }
+// A dialog may open the next one over itself. Going back finds it as it was, with everything typed.
 const dialog = document.querySelector('dialog');
 export const openDialog = () => dialog.open;
-let cleanup, timeout;
+let views = [],
+  // The step in the history of the browser where it opened.
+  step,
+  timeout;
+// Whether the person is still in the same place: the same dialog in front, or none, over the same screen.
+const main = document.querySelector('main');
+export function stay() {
+  const view = views.at(-1),
+    screen = main.firstChild;
+  return () => views.at(-1) === view && main.firstChild === screen;
+}
 export function closeDialog() {
-  const cb = cleanup;
-  cleanup = undefined;
+  const old = views;
+  views = [];
   dialog.close();
   dialog.replaceChildren();
-  if (cb) cb();
+  settle();
+  for (const view of old) view.onClose?.();
 }
-export function modal(title, body, onClose) {
-  closeDialog();
-  cleanup = onClose;
+function show() {
+  const { heading, form, wide, quiet } = views.at(-1);
+  dialog.className = wide ? 'wide' : '';
+  dialog.replaceChildren(
+    el(
+      'header',
+      'row',
+      views.length > 1 && tool('Back', 'back', back),
+      heading,
+      space(),
+      tool('Close', 'close', closeDialog),
+    ),
+    form,
+  );
+  if (!dialog.open) {
+    // Back closes a dialog, so even the first screen needs a step to come back from.
+    if (!history.state) history.pushState({ depth: 0 }, '');
+    step = history.state.depth;
+    dialog.showModal();
+    raise();
+  }
+  dialog.scrollTop = 0;
+  // Enter confirms, so only a safe answer starts with the focus.
+  const field = form.querySelector('input:not([type=checkbox], [hidden]), select, textarea');
+  const main = form.querySelector('button[type=submit]');
+  const safe = main?.classList.contains('danger') ? form.querySelector('.cancel') : main;
+  ((!quiet && (field ?? safe)) || heading).focus();
+}
+export function back() {
+  if (views.length < 2) return closeDialog();
+  views.pop().onClose?.();
+  show();
+}
+export function modal(title, body, { over = false, wide = false, quiet = false, onClose } = {}) {
+  if (!over) closeDialog();
   const heading = el('h2', '', title);
   heading.id = 'dialog-title';
+  heading.tabIndex = -1;
   const error = el('p', 'error');
+  error.setAttribute('role', 'alert');
   error.hidden = true;
-  dialog.append(el('header', 'row', heading, space(), tool('Close', 'close', closeDialog)), body, error);
-  dialog.showModal();
+  const form = el('form', 'stack', body, error);
+  form.noValidate = true;
+  form.onsubmit = (e) => e.preventDefault();
+  const main = form.querySelector('button.primary, button.danger');
+  if (main) main.type = 'submit';
+  views.push({ heading, form, wide, quiet, onClose });
+  show();
 }
 dialog.oncancel = (e) => {
   e.preventDefault();
-  closeDialog();
+  back();
 };
+// The browser may also close it without asking.
+dialog.onclose = () => dialog.open || closeDialog();
+// Nor does a key that never came up answer anything.
+dialog.onkeydown = (e) => {
+  if (e.repeat && e.key === 'Enter') e.preventDefault();
+};
+// The Back button of the browser also goes back one dialog at a time. The step that it took is undone.
+export function dialogBack(state) {
+  if (!dialog.open) return false;
+  // The first screen has no state. It is one step before this one.
+  const away = state ? step - state.depth : 1;
+  if (away) {
+    back();
+    history.go(away);
+  }
+  return true;
+}
+// Some words are read aloud each time that they are written.
+export function tell(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
 export function toast(message, error = false) {
   if (!dialog.open || !error) return notify(message, error);
   const box = dialog.querySelector('.error');
@@ -157,25 +307,42 @@ export function toast(message, error = false) {
   box.hidden = false;
   box.scrollIntoView({ block: 'nearest' });
 }
+// The last one that opened is in front, and that has to be the notice.
+function raise() {
+  const n = $('toast');
+  if (n.hidden) return;
+  n.togglePopover?.(false);
+  n.togglePopover?.(true);
+}
 // News that does not belong to the open dialog.
 export function notify(message, error = false) {
-  const n = $('toast');
-  n.textContent = message;
+  const n = $('toast'),
+    hide = () => {
+      n.hidden = true;
+    };
+  n.replaceChildren(message, tool('Close this notice', 'close', hide));
   n.className = error ? 'bad' : '';
   n.hidden = false;
+  raise();
   clearTimeout(timeout);
-  timeout = setTimeout(
-    () => {
-      n.hidden = true;
-    },
-    error ? 9000 : 3500,
-  );
+  timeout = setTimeout(hide, error ? 9000 : 3500);
 }
-export function confirmAction(title, detail, label, fn, danger = true, back = closeDialog) {
-  modal(
-    title,
-    stack(detail, row(space(), button('Cancel', back), button(label, fn, danger ? 'danger' : 'primary'))),
+// An open dialog takes every press, also the ones on a notice in front of it.
+for (const type of ['mousedown', 'click'])
+  dialog.addEventListener(
+    type,
+    (e) => {
+      const { left, right, top, bottom } = $('toast').getBoundingClientRect();
+      if (e.clientX <= left || e.clientX >= right || e.clientY <= top || e.clientY >= bottom) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (type === 'click') $('toast').hidden = true;
+    },
+    true,
   );
+export function confirmAction(title, detail, label, fn, danger = true) {
+  const yes = calm(button(label, fn, danger ? 'danger' : 'primary'));
+  modal(title, stack(detail, row(space(), button('Cancel', back, 'cancel'), yes)), { over: dialog.open });
 }
 // Only silence counts as a failure. A slow line needs its time for a large answer.
 async function request(path, patience, options, read) {
@@ -221,8 +388,7 @@ async function renew(old) {
   return true;
 }
 // These start to answer at once, unless the connection is frozen.
-const quick =
-  /^(accounts\.list|chats\.browse|messages\.(list|search|position|status)|pair\.poll|web\.status)$/;
+const quick = /^(overview|chats\.(browse|news)|messages\.(page|search|status)|pair\.poll|web\.status)$/;
 export async function call(op, args = {}, renewed = false) {
   const mine = token;
   const { res, data } = await request(
