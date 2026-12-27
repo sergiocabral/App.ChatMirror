@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { filePath, free } from '../src/core/disk.ts';
 import { Store } from '../src/core/store.ts';
 import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { Cleanup, cutoff } from '../src/modules/cleanup.ts';
-import { dayMs, isoDay, Later, PublicError, type Client } from '../src/core/model.ts';
+import { dayMs, Gone, isoDay, Later, NoAnswer, PublicError, type Client } from '../src/core/model.ts';
 function setup(t: test.TestContext) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-'));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
@@ -125,7 +127,7 @@ test('a file that fails waits longer each time, and none holds the others', asyn
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   a.quota = 100000;
   store.run('UPDATE accounts SET quota=?', a.quota);
-  const files = ['broken', 'gone', 'busy', 'huge', 'fine'];
+  const files = ['broken', 'gone', 'refused', 'busy', 'ignored', 'huge', 'fine'];
   for (const [i, id] of files.entries())
     m.ingest(a, {
       ...msg,
@@ -136,13 +138,19 @@ test('a file that fails waits longer each time, and none holds the others', asyn
   const asked: string[] = [];
   const answers: Record<string, () => Uint8Array> = {
     broken: () => {
-      throw Error('Connection lost');
+      throw Object.assign(Error('Connection lost'), { status: 410 });
     },
     gone: () => {
-      throw new PublicError('no longer on the phone');
+      throw new Gone('no longer on the phone');
+    },
+    refused: () => {
+      throw new PublicError('the phone could not send it');
     },
     busy: () => {
-      throw new Later(20 * 60000);
+      throw new Later(20 * 60000, 'waiting for the phone');
+    },
+    ignored: () => {
+      throw new NoAnswer('the phone did not answer', 'waiting for the phone');
     },
     fine: () => Buffer.from('fine'),
   };
@@ -160,34 +168,211 @@ test('a file that fails waits longer each time, and none holds the others', asyn
     while ((await m.fetchOne(a, client, () => true)) <= Date.now());
     return [...asked];
   };
-  assert.deepEqual(await minutes(0), ['broken', 'gone', 'busy', 'fine']);
+  assert.deepEqual(await minutes(0), ['broken', 'gone', 'refused', 'busy', 'ignored', 'fine']);
   const state = (id: string) => m.message(a, '1', id).media!;
   assert.ok(state('fine').file);
   assert.equal(state('gone').error, 'no longer on the phone');
+  assert.equal(state('refused').error, 'the phone could not send it');
+  assert.equal(state('broken').error, 'unavailable (410)');
+  assert.equal(state('ignored').error, 'waiting for the phone');
   assert.equal(state('huge').error, 'waiting for space');
-  const { pending, failed } = store.usage(a.id);
-  assert.deepEqual([pending, failed], [3, 1]);
+  // What nobody has anymore is not a failure to try again.
+  const { pending, waitingForSpace, waitingForPhone, failed, gone } = store.usage(a.id);
+  assert.deepEqual([pending, waitingForSpace, waitingForPhone, failed, gone], [4, 1, 2, 1, 1]);
   assert.equal(store.account(a.id).paused, 0);
-  assert.deepEqual(await minutes(1), ['broken']);
+  assert.deepEqual(await minutes(1), ['broken', 'ignored']);
   assert.deepEqual(await minutes(4), []);
-  assert.deepEqual(await minutes(1), ['broken']);
+  assert.deepEqual(await minutes(1), ['broken', 'ignored']);
   assert.deepEqual(await minutes(15), ['busy']);
   // With more space, the large one fits.
   answers.huge = () => Buffer.alloc(200000);
   a.quota = 0;
   store.run('UPDATE accounts SET quota=0');
-  assert.deepEqual(await minutes(60), ['broken', 'busy', 'huge']);
+  // The ones that failed less go first.
+  assert.deepEqual(await minutes(60), ['busy', 'huge', 'broken', 'ignored']);
   assert.ok(state('huge').file);
   assert.equal(state('huge').error, undefined);
   answers.busy = answers.fine;
-  // After some days without success, only a person asks again.
-  let tries = 4;
-  for (let hour = 0; hour < 24 * 7; hour++)
-    tries += (await minutes(60)).filter((id) => id === 'broken').length;
-  assert.equal(tries, 10);
-  assert.equal(state('broken').error, 'unavailable');
+  // After some days without success, only a person asks again. A phone may be away for longer.
+  const tries: Record<string, number> = { broken: 4, ignored: 4 };
+  const days = async (n: number) => {
+    for (let hour = 0; hour < 24 * n; hour++) for (const id of await minutes(60)) tries[id]++;
+  };
+  await days(9);
+  const silent = answers.ignored;
+  answers.ignored = answers.broken;
+  await days(1);
+  answers.ignored = silent;
+  await days(6);
+  assert.deepEqual([tries.broken, store.usage(a.id).waitingForPhone], [10, 1]);
+  await days(4);
+  assert.deepEqual([tries.broken, tries.ignored], [10, 24]);
+  assert.equal(state('broken').error, 'unavailable (410)');
+  assert.equal(state('ignored').error, 'the phone did not answer');
+  assert.equal(store.usage(a.id).failed, 3);
   assert.ok(state('busy').file);
   assert.deepEqual(store.all('SELECT * FROM attempts'), []);
+});
+
+test('files stop before the messages do, and a large one leaves the space that the small ones need', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  store.run('UPDATE accounts SET active=1');
+  const MiB = 1024 ** 2;
+  const limit = (quota: number) => {
+    a.quota = quota;
+    store.run('UPDATE accounts SET quota=?', quota);
+    store.run('DELETE FROM attempts');
+  };
+  const sizes: Record<string, number> = {};
+  const add = (id: string, size: number, at: number) => {
+    sizes[id] = size;
+    m.ingest(a, { ...msg, id, at, media: { name: id + '.bin', mime: 'application/zip', size } });
+  };
+  const client = {
+    async download({ id }) {
+      return (async function* () {
+        yield Buffer.alloc(sizes[id]);
+      })();
+    },
+  } satisfies Pick<Client, 'download'>;
+  const round = async () => {
+    while ((await m.fetchOne(a, client, () => true)) <= Date.now());
+    return Object.keys(sizes).filter((id) => m.message(a, '1', id).media!.file);
+  };
+  // It is under the limit, but would leave no room for the messages.
+  limit(1000000);
+  add('tight', 950000, msg.at);
+  assert.deepEqual(await round(), []);
+  assert.equal(m.message(a, '1', 'tight').media!.error, 'waiting for space');
+  m.ingest(a, { ...msg, id: 'later', text: 'Still here' });
+  m.flush(a);
+  assert.equal(store.account(a.id).paused, 0);
+  add('loose', 800000, msg.at);
+  assert.deepEqual(await round(), ['loose']);
+  // The same with the free space of the disk, whose reserve belongs to the messages.
+  limit(0);
+  const { reserveBytes } = store.settings;
+  store.settings.reserveBytes = free(a.root) - 200 * MiB;
+  assert.deepEqual(await round(), ['loose']);
+  assert.equal(store.account(a.id).paused, 0);
+  store.settings.reserveBytes = reserveBytes;
+  // The newest is large, and the small ones would not fit after it.
+  limit(50 * MiB);
+  add('film', 30 * MiB, msg.at + 2);
+  add('photo', 9 * MiB, msg.at + 1);
+  add('song', 8 * MiB, msg.at);
+  assert.deepEqual(await round(), ['tight', 'loose', 'photo', 'song']);
+  limit(60 * MiB);
+  assert.deepEqual(await round(), ['tight', 'loose', 'film', 'photo', 'song']);
+  // The small ones of another account only count while it works.
+  limit(0);
+  const other = store.add('other', 'telegram', path.join(path.dirname(a.root), 'other'), 30, 0);
+  store.run("UPDATE accounts SET active=1 WHERE id='other'");
+  for (let i = 0; i < 20; i++)
+    m.ingest(other, {
+      ...msg,
+      id: 'small' + i,
+      media: { name: 'a.bin', mime: 'application/zip', size: 18 * MiB },
+    });
+  store.settings.reserveBytes = free(a.root) - 500 * MiB;
+  add('late film', 30 * MiB, msg.at + 3);
+  await round();
+  assert.equal(m.message(a, '1', 'late film').media!.error, 'waiting for space');
+  store.run("UPDATE accounts SET paused=1 WHERE id='other'");
+  store.run('DELETE FROM attempts');
+  await round();
+  assert.ok(m.message(a, '1', 'late film').media!.file);
+});
+
+test('files that do not fit wait together, and all of them come once there is space', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  store.run('UPDATE accounts SET quota=1000000 WHERE id=?', a.id);
+  const add = (id: string, size: number, at: number) =>
+    m.ingest(a, { ...msg, id, at, media: { name: id + '.bin', mime: 'application/zip', size } });
+  for (let i = 0; i < 20; i++) add('film' + i, 950000 + i, msg.at + 1000 - i);
+  add('smaller', 920000, msg.at);
+  const client = {
+    async download({ media }) {
+      return Readable.from([Buffer.alloc(media!.size!)]);
+    },
+  } satisfies Pick<Client, 'download'>;
+  const looks = async () => {
+    let n = 0;
+    while ((await m.fetchOne(store.account(a.id), client, () => true)) <= Date.now()) n++;
+    return n;
+  };
+  assert.equal(await looks(), 21);
+  assert.equal(store.usage(a.id).waitingForSpace, 21);
+  // An hour later, one of each size that still says something new.
+  store.run('UPDATE attempts SET after=0');
+  assert.equal(await looks(), 2);
+  store.run('UPDATE accounts SET quota=0 WHERE id=?', a.id);
+  store.run('UPDATE attempts SET after=0');
+  assert.equal(await looks(), 21);
+  assert.equal(store.usage(a.id).pending, 0);
+});
+
+test('a message that gets its author asks for its file again, and another one cannot sign it', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  const chat = { id: 'trip@g.us', name: 'Trip' };
+  const photo = { ...msg, chat, from: chat.id, text: '', media: { name: 'a.jpg', mime: 'image/jpeg' } };
+  const signed = { ...photo, from: 'Ana', senderId: 'ana', pointer: 'signed' };
+  const states = ['pending', 'failed', 'gone'];
+  for (const id of states) {
+    m.ingest(a, { ...photo, id, pointer: 'unsigned' });
+    store.run('UPDATE messages SET download=? WHERE id=?', id, id);
+  }
+  // Somebody else uses the same ID, later.
+  m.ingest(a, { ...signed, id: 'gone', from: 'Bruno', senderId: 'bruno', at: photo.at + 60000 });
+  assert.equal(m.message(a, chat.id, 'gone').senderId, undefined);
+  const asked: string[] = [];
+  const client = {
+    async download({ id, pointer }) {
+      asked.push(id + ' ' + pointer);
+      // The author comes in the middle of the first request, which ends badly.
+      for (const id of states) m.ingest(a, { ...signed, id }, true);
+      if (pointer === 'unsigned') throw new Gone('no longer on the phone');
+      return Readable.from([Buffer.from('A photo')]);
+    },
+  } satisfies Pick<Client, 'download'>;
+  while ((await m.fetchOne(a, client, () => true)) <= Date.now());
+  assert.deepEqual(asked, ['pending unsigned', 'pending signed', 'failed signed', 'gone signed']);
+  for (const id of states) {
+    const { from, media } = m.message(a, chat.id, id);
+    assert.deepEqual([from, !!media!.file, media!.error], ['Ana', true, undefined]);
+  }
+  // What is already here is not asked for again.
+  m.ingest(a, { ...signed, id: 'gone', pointer: 'newer' }, true);
+  assert.equal(store.usage(a.id).pending, 0);
+});
+
+test('a backup made of links keeps its content and does not stop the pages', async (t) => {
+  const { a, m, msg, client, store } = setup(t);
+  m.ingest(a, { ...msg, media: { name: 'a.txt', mime: 'text/plain' } });
+  await m.fetchOne(a, client, () => true);
+  m.flush(a);
+  const dir = m.dir(a, '1'),
+    day = isoDay(msg.at) + '.md',
+    backup = path.join(path.dirname(a.root), 'backup');
+  fs.mkdirSync(backup);
+  const files = [day, 'contact.json', m.message(a, '1', '123').media!.file!];
+  const copy = (name: string) => path.join(backup, path.basename(name));
+  for (const name of files) fs.linkSync(path.join(dir, name), copy(name));
+  fs.linkSync(path.join(a.root, '.chatmirror.json'), copy('.chatmirror.json'));
+  m.verify(a);
+  // Nobody reads through a link, because it could lead to something else.
+  assert.throws(() => filePath(dir, day), /unlinked/);
+  m.contact(a, { id: '1', name: 'Another name' });
+  m.edit(a, '1', '123', 'Edited', Date.now());
+  const cleanup = new Cleanup(m);
+  const { confirmation } = cleanup.preview('local', a, { part: 'media', before: cutoff('1d') });
+  await cleanup.confirm('local', a, confirmation!);
+  assert.match(fs.readFileSync(filePath(dir, day), 'utf8'), /Edited/);
+  assert.match(fs.readFileSync(filePath(dir, 'contact.json'), 'utf8'), /Another name/);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'attachments')), []);
+  assert.doesNotMatch(fs.readFileSync(copy(day), 'utf8'), /Edited/);
+  assert.equal(fs.readFileSync(copy(files[2]), 'utf8'), '123');
+  assert.deepEqual(store.all('SELECT * FROM garbage'), []);
 });
 
 test('messages of the same second keep the order in which they were sent', (t) => {
@@ -208,7 +393,9 @@ test('messages of the same second keep the order in which they were sent', (t) =
   assert.deepEqual(listed('1'), ['100', '99', '10', '9']);
   assert.deepEqual(page('2').match(/Item \w+/g), ['Item 3EB0F', 'Item 3EB0A', 'Item 3EB0C']);
   assert.deepEqual(listed('2'), ['3EB0C', '3EB0A', '3EB0F']);
-  assert.deepEqual({ ...m.position(a, '1', '10') }, { position: 2 });
+  const beside = (id: string, newer: boolean) => m.beside(a, '1', id, newer, 9).map((r) => r.id);
+  assert.deepEqual(beside('10', true), ['99', '100']);
+  assert.deepEqual(beside('99', false), ['10', '9']);
 });
 
 test('a large cleanup lets the rest of the program work', async (t) => {

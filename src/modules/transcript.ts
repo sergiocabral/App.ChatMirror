@@ -21,7 +21,8 @@ function quote(text: string) {
     .join('\n');
 }
 const escapeTitle = (s: string) => clean(s).replace(/[\\\[\]<>!*_`]/g, '\\$&');
-export function render(m: RecordData) {
+// The record as it is, and how to show the people in it.
+export function render(m: RecordData, shown = m) {
   const { chat, text, versions, ...meta } = m;
   const lines: string[] = [];
   const counts: number[] = [];
@@ -37,7 +38,7 @@ export function render(m: RecordData) {
   }
   body(text);
   const tag = Buffer.from(JSON.stringify([meta, versions.map((v) => v.at), counts])).toString('base64');
-  const header = `## ${new Date(m.at).toISOString().slice(11, 19)} UTC — ${escapeTitle(m.mine ? 'Me' : m.from)}`;
+  const header = `## ${new Date(m.at).toISOString().slice(11, 19)} UTC — ${escapeTitle(m.mine ? 'Me' : shown.from)}`;
   const out = [header, `<!--cm ${tag}-->`, ''];
   if (m.replyTo) out.push('Reply to ' + escapeTitle(m.replyTo), '');
   if (m.edited) out.push('Edited ' + new Date(m.edited).toISOString(), '');
@@ -52,16 +53,16 @@ export function render(m: RecordData) {
       '',
     );
   }
-  if (m.reactionHistory?.length) {
-    const last = m.reactionHistory.at(-1)!;
+  if (shown.reactionHistory?.length) {
+    const last = shown.reactionHistory.at(-1)!;
     const partial = last.type === 'snapshot' && last.partial ? ' (partial)' : '';
     lines.push(
-      '**Reactions**' + partial + ' · ' + escapeTitle(reactionSummary(m.reactions ?? [], !!partial)),
+      '**Reactions**' + partial + ' · ' + escapeTitle(reactionSummary(shown.reactions ?? [], !!partial)),
       '',
       '<details>',
       '<summary>Reaction history</summary>',
       '',
-      ...reactionDetails(m.reactionHistory).map((line) => '- ' + escapeTitle(line)),
+      ...reactionDetails(shown.reactionHistory).map((line) => '- ' + escapeTitle(line)),
       '',
       '</details>',
       '',
@@ -69,6 +70,9 @@ export function render(m: RecordData) {
   }
   return [...out, ...lines].join('\n') + '\n';
 }
+
+// A page without the names of people, which may have changed since it was written.
+export const nameless = (page: string) => page.replace(/^(## \S+ UTC — |\*\*Reactions\*\*|- ).*$/gm, '$1');
 
 export function parsePage(body: string, chat: Chat, day: string): RecordData[] {
   const records: RecordData[] = [];

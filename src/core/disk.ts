@@ -45,11 +45,12 @@ export function within(root: string, p: string) {
   check(f.startsWith(root + path.sep), 'Unsafe file path.');
   return f;
 }
-export function filePath(root: string, p: string) {
+// Replacing or removing a file does not touch its other links, such as the one of a backup. Reading does.
+export function filePath(root: string, p: string, linked = false) {
   const f = within(root, p);
   check(fs.realpathSync(path.dirname(f)) === path.dirname(f), 'Symlink in storage path.');
   const st = fs.lstatSync(f, { throwIfNoEntry: false });
-  check(!st || (st.isFile() && st.nlink === 1), 'Expected a regular, unlinked file.');
+  check(!st || (st.isFile() && (linked || st.nlink === 1)), 'Expected a regular, unlinked file.');
   return f;
 }
 export function atomic(file: string, data: string) {

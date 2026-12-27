@@ -1,75 +1,108 @@
 import {
-  el,
+  back,
   button,
+  bytes,
   call,
   closeDialog,
-  modal,
-  row,
-  stack,
-  space,
-  toast,
-  muted,
-  bytes,
+  confirmAction,
   count,
-  status,
+  date,
+  el,
+  field,
   hint,
   input,
-  select,
-  field,
-  titleCase,
-  checkBox,
-  confirmAction,
-  when,
+  modal,
+  muted,
+  pieces,
+  plural,
   providerIcon,
+  row,
+  select,
+  space,
+  stack,
+  stay,
+  titleCase,
+  toast,
+  when,
 } from './ui.js';
-import { follow } from './outbox.js';
+import { acts, badge, describe, downloading } from './accounts.js';
+import { pickChat, profiles } from './profiles.js';
 
-const MiB = 1024 ** 2;
+const GB = 1024 ** 3;
 const primary = (text, fn) => button(text, fn, 'primary');
-const setting = (text, fn, glyph) => button(text, fn, 'choice', glyph);
-function number(i, max = Number.MAX_SAFE_INTEGER) {
-  const n = i.valueAsNumber;
-  if (!Number.isSafeInteger(n) || n < 0 || n > max)
-    throw Error('Enter a non-negative whole number within the allowed range.');
-  return n;
-}
+const choice = (text, fn, glyph) => button(text, fn, 'choice', glyph);
+const outside = (text, url) => {
+  const link = el('a', '', text);
+  link.href = url;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  return link;
+};
 function value(i, label) {
   const text = i.value.trim();
-  if (!text) throw Error('Enter ' + label + '.');
+  if (!text) {
+    i.focus();
+    throw Error('Enter ' + label + '.');
+  }
   return text;
 }
-const list = (s) =>
-  s
-    .split(',')
-    .map((x) => x.trim())
-    .filter(Boolean);
+// The name that a person typed for an account, if it is free.
+function newName(i, accounts, old) {
+  const name = value(i, 'a name');
+  const taken = accounts.some((a) => a.id !== old && a.id.toLowerCase() === name.toLowerCase());
+  if (taken) throw Error('Another account already has this name.');
+  return name;
+}
+// Short facts, each beside its name.
+function facts(list) {
+  const node = el('dl', 'facts');
+  for (const [name, fact] of list)
+    node.append(el('dt', '', name), el('dd', '', typeof fact === 'number' ? count(fact) : fact));
+  return node;
+}
+const spans = [
+  [30, 'Last 30 days'],
+  [90, 'Last 90 days'],
+  [365, 'Last year'],
+  [0, 'Everything'],
+];
 
-export function administration({ refresh, stop, accounts }) {
-  async function done(message) {
-    closeDialog();
+export function administration({ refresh, stop, accounts, open }) {
+  const find = (key) => accounts().find((a) => a.key === key);
+  // The person may already have closed the dialog that asked, and be in another one.
+  async function done(message, here) {
+    if (here()) closeDialog();
     await refresh();
     toast(message);
   }
-  async function settings() {
+  async function settings(here) {
     const v = await call('web.status');
+    if (!here()) return;
     modal(
       'Settings',
       stack(
-        el('h3', '', 'Web interface'),
-        row(el('span', 'badge online', 'On'), v.host + ':' + v.port),
         muted(
-          'Access is local and has no separate login. Anyone who can reach this port can manage all accounts.',
+          bytes(v.free) +
+            ' free in private storage. ChatMirror stops before the last ' +
+            bytes(v.reserve) +
+            '.',
         ),
-        el('h3', '', 'Storage'),
-        muted(bytes(v.free) + ' free in private storage · ' + bytes(v.reserve) + ' reserved'),
-        setting('Access profiles', profiles, 'group'),
+        choice('Access for other programs', (still) => profiles({ accounts, done }, still), 'group'),
+        el('h3', '', 'This page'),
+        muted(
+          'It opens at ' +
+            v.host +
+            ':' +
+            v.port +
+            ', without a login of its own. Whoever reaches this address can read, send and manage everything.',
+        ),
         button(
-          'Turn off web interface',
+          'Turn off this page',
           () =>
             confirmAction(
               'Turn off web access?',
               muted(
-                'This closes web access for everyone. Synchronization continues. Turn it back on from the owner terminal.',
+                'This page closes for everyone and messages keep being saved. Turn it on again in the terminal.',
               ),
               'Turn off',
               async () => {
@@ -83,205 +116,144 @@ export function administration({ refresh, stop, accounts }) {
       ),
     );
   }
-  async function profiles() {
-    const items = await call('profiles.list');
-    modal(
-      'Access profiles',
-      stack(
-        muted(
-          'These permissions apply to remote ChatMirror clients. The local web interface has owner access.',
-        ),
-        ...items.map((p) => setting(p.name + ' · ' + p.permissions.join(', '), () => editProfile(p), 'user')),
-        primary('Add profile', () => editProfile()),
-      ),
-    );
-  }
-  function editProfile(old) {
-    const name = input('text', 'Profile name', old?.name);
-    name.disabled = !!old;
-    const aliases = input('text', 'account-a, account-b', old?.accounts.join(', '));
-    const restrictions = el('textarea');
-    restrictions.rows = 3;
-    restrictions.placeholder = 'account-a: chat-id, another-id';
-    restrictions.value = Object.entries(old?.chats || {})
-      .map(([k, v]) => k + ': ' + v.join(', '))
-      .join('\n');
-    const checks = ['read', 'download', 'send', 'sync', 'manage', 'cleanup'].map((k) => [
-      k,
-      ...checkBox(titleCase(k), (old?.permissions || ['read']).includes(k)),
-    ]);
-    const save = () => {
-      const data = {
-        name: value(name, 'a name'),
-        accounts: list(value(aliases, 'account aliases')),
-        chats: Object.create(null),
-        permissions: checks.filter(([, i]) => i.checked).map(([k]) => k),
-        revision: old?.revision || '',
-      };
-      if (!data.permissions.length) throw Error('Choose at least one permission.');
-      for (const line of restrictions.value.split('\n').filter((l) => l.trim())) {
-        const i = line.indexOf(':'),
-          id = line.slice(0, i).trim(),
-          chats = list(line.slice(i + 1));
-        if (i < 1 || !chats.length || Object.hasOwn(data.chats, id))
-          throw Error('Use one line per account with at least one chat ID.');
-        data.chats[id] = chats;
-      }
-      const summary = stack(
-        muted(data.name + ' · ' + data.permissions.join(', ')),
-        muted('Accounts · ' + data.accounts.join(', ')),
-        muted(restrictions.value.trim() || 'All chats in the selected accounts.'),
-      );
-      confirmAction(
-        'Save access profile?',
-        summary,
-        'Save profile',
-        async () => {
-          await call('profiles.save', data);
-          await done('Profile saved.');
-        },
-        false,
-        show,
-      );
-    };
-    const form = stack(
-      field('Name', name),
-      field('Accounts, comma separated', aliases),
-      muted('An asterisk (*) includes future accounts.'),
-      field('Chat restrictions, one account per line', restrictions),
-      muted('Accounts omitted here allow all their chats.'),
-      el('div', 'checks', ...checks.map((x) => x[2])),
-      row(
-        old &&
-          button(
-            'Revoke',
-            () =>
-              confirmAction(
-                'Revoke ' + old.name + '?',
-                muted('This removes the application profile. Review the corresponding SSH key separately.'),
-                'Revoke profile',
-                async () => {
-                  await call('profiles.drop', old);
-                  await done('Profile revoked.');
-                },
-                true,
-                show,
-              ),
-            'danger-outline',
-          ),
-        space(),
-        primary('Review access', save),
-      ),
-    );
-    // Going back finds everything as it was typed.
-    const show = () => modal(old ? 'Edit profile' : 'New profile', form);
-    show();
-  }
+
   function add() {
-    const provider = select(
-      [
-        ['whatsapp', 'WhatsApp'],
-        ['telegram', 'Telegram'],
-        ['email', 'Email'],
-      ],
-      'whatsapp',
-    );
-    const alias = input('text', 'e.g. work-wa');
-    const days = input('number', '', 30),
-      quota = input('number', '', 0);
-    const info = muted('');
-    provider.onchange = () => {
-      info.textContent = {
-        whatsapp: 'This unofficial client may lead to account restrictions.',
-        telegram: 'Use authorized content and your own Telegram API credentials.',
-        email: 'Mirrors the inbox over IMAP without marking anything as read. This account never sends.',
-      }[provider.value];
-      // An inbox is expected whole. Chats start with a month.
-      days.value = provider.value === 'email' ? 0 : 30;
+    const kinds = {
+      whatsapp: 'Links like WhatsApp Web, with an unofficial client. WhatsApp may restrict the account.',
+      telegram: 'Needs your own Telegram API credentials.',
+      email: 'Copies an inbox and marks nothing as read. It never sends.',
     };
-    provider.onchange();
     modal(
       'Add account',
       stack(
-        field('Provider', provider),
-        info,
-        field('Account alias', alias),
-        row(field('History in days', days), field('Quota in MiB', quota)),
-        muted(
-          'Zero requests all available history or removes the account quota. Files use the default provider folder.',
-        ),
-        primary('Continue to pairing', async () => {
-          const a = {
-            provider: provider.value,
-            account: value(alias, 'an alias'),
-            days: number(days, 100000),
-            quota: number(quota) * MiB,
-          };
-          await call('accounts.add', a);
-          await refresh();
-          pair({ id: a.account, provider: a.provider });
+        ...Object.entries(kinds).map(([provider, about]) => {
+          const b = button('', () => name(provider), 'choice kind');
+          b.append(
+            providerIcon(provider),
+            el('span', 'identity', el('strong', '', titleCase(provider)), el('span', 'muted', about)),
+          );
+          return b;
         }),
       ),
     );
   }
+  function name(provider) {
+    const used = new Set(accounts().map((a) => a.id.toLowerCase()));
+    let free = provider;
+    for (let n = 2; used.has(free); n++) free = provider + '-' + n;
+    const alias = input('text', '', free);
+    const days = select(spans, provider === 'email' ? 0 : 30);
+    modal(
+      'Add ' + titleCase(provider),
+      stack(
+        field('Name', alias),
+        muted('Letters, digits, - and _. The folder of its files has this name too.'),
+        field('Messages to bring', days),
+        muted('You can ask for older ones later.'),
+        row(
+          space(),
+          primary('Continue', async (here) => {
+            const account = newName(alias, accounts());
+            await call('accounts.add', { account, provider, days: Number(days.value) });
+            if (!here()) return refresh();
+            closeDialog();
+            const free = stay();
+            await refresh();
+            if (free()) await pair({ id: account, key: account, provider });
+          }),
+        ),
+      ),
+      { over: true },
+    );
+    alias.select();
+  }
+
   // What was typed comes back after a failure, except secrets.
   const typed = new Map();
-  function login(a) {
-    const old = typed.get(a.id) ?? {};
-    const server = input('text', 'imap.example.com', old.server),
-      user = input('text', 'Usually the full address', old.user),
-      password = input('password');
-    modal(
-      'Connect Email',
-      stack(
-        muted(a.id),
-        field('IMAP server', server),
-        field('User', user),
-        field('Password', password),
-        muted('Some providers need an app password.'),
-        primary('Connect', async () => {
-          const data = {
-            account: a.id,
-            server: value(server, 'the server'),
-            user: value(user, 'the user'),
-            password: password.value,
-          };
-          typed.set(a.id, { server: data.server, user: data.user });
-          const { id } = await call('pair.begin', data);
-          watchPair(a, id);
-        }),
-      ),
-    );
+  async function begin(a, data) {
+    const here = stay();
+    const { id } = await call('pair.begin', { account: a.key, ...data });
+    if (here()) watchPair(a, id);
+    else await call('pair.cancel', { id });
   }
-  function pair(a) {
-    if (a.provider === 'email') return login(a);
+  function pair(a, byNumber = false) {
     const old = typed.get(a.id) ?? {};
     const phone = input('tel', '+country and number', old.phone);
-    const id = input('number', '', old.apiId),
-      hash = input('password');
-    const telegram = a.provider === 'telegram';
-    modal(
-      'Connect ' + titleCase(a.provider),
-      stack(
-        muted(a.id),
-        telegram && field('API ID', id),
-        telegram && field('API hash', hash),
-        field(telegram ? 'Phone number' : 'Phone number (optional)', phone),
-        muted(
-          telegram
-            ? 'Telegram may request a login code and a two-step password.'
-            : 'Leave blank for QR pairing or supply a phone number to request a pairing code.',
+    if (a.provider === 'whatsapp') {
+      if (!byNumber) return begin(a, {});
+      return modal(
+        'Sign in to ' + a.id,
+        stack(
+          field('Phone number', phone),
+          muted('WhatsApp then asks for a code on this phone.'),
+          row(
+            space(),
+            primary('Get a code', async () => {
+              const number = value(phone, 'the phone number');
+              typed.set(a.id, { phone: number });
+              await begin(a, { phone: number });
+            }),
+          ),
         ),
-        primary('Start pairing', async () => {
-          const data = { account: a.id, phone: phone.value.trim() || undefined };
-          if (telegram) {
-            data.apiId = number(id);
-            data.apiHash = value(hash, 'your API hash');
-          }
-          typed.set(a.id, { phone: data.phone, apiId: data.apiId });
-          const { id: ticket } = await call('pair.begin', data);
-          watchPair(a, ticket);
-        }),
+      );
+    }
+    if (a.provider === 'email') {
+      const server = input('text', 'imap.example.com', old.server),
+        user = input('text', 'Usually the full address', old.user),
+        password = input('password');
+      return modal(
+        'Sign in to ' + a.id,
+        stack(
+          field('IMAP server', server),
+          field('User', user),
+          field('Password', password),
+          muted('Some providers need an app password.'),
+          row(
+            space(),
+            primary('Connect', async () => {
+              const data = {
+                server: value(server, 'the server'),
+                user: value(user, 'the user'),
+                password: value(password, 'the password'),
+              };
+              typed.set(a.id, { server: data.server, user: data.user });
+              await begin(a, data);
+            }),
+          ),
+        ),
+      );
+    }
+    const id = input('text', '', old.apiId),
+      hash = input('password');
+    id.inputMode = 'numeric';
+    modal(
+      'Sign in to ' + a.id,
+      stack(
+        el(
+          'p',
+          'muted',
+          'Create the API ID and hash once at ',
+          outside('my.telegram.org', 'https://my.telegram.org/apps'),
+          ', in API development tools.',
+        ),
+        field('API ID', id),
+        field('API hash', hash),
+        field('Phone number', phone),
+        muted('Telegram then sends a code to your other devices.'),
+        row(
+          space(),
+          primary('Continue', async () => {
+            const apiId = Number(value(id, 'the API ID'));
+            if (!Number.isSafeInteger(apiId) || apiId <= 0) throw Error('The API ID only has digits.');
+            const data = {
+              apiId,
+              apiHash: value(hash, 'the API hash'),
+              phone: value(phone, 'the phone number'),
+            };
+            typed.set(a.id, { apiId, phone: data.phone });
+            await begin(a, data);
+          }),
+        ),
       ),
     );
   }
@@ -289,16 +261,19 @@ export function administration({ refresh, stop, accounts }) {
     let timer,
       latest = '',
       closed = false;
-    const area = stack(muted('Contacting provider…'));
-    const again = primary('Try again', () => pair(a));
-    const lost = muted('Connection lost. Trying again…');
-    again.hidden = lost.hidden = true;
-    modal('Connect ' + a.id, stack(area, lost, row(button('Cancel', closeDialog), space(), again)), () => {
-      closed = true;
-      clearTimeout(timer);
-      void call('pair.cancel', { id })
-        .catch(() => {})
-        .finally(refresh);
+    const area = stack(muted('Contacting ' + titleCase(a.provider) + '…'));
+    const again = primary('Try again', () => pair(a)),
+      other = button('Use the phone number instead', () => pair(a, true), 'text-btn'),
+      lost = muted('Connection lost. Trying again…');
+    again.hidden = other.hidden = lost.hidden = true;
+    modal('Sign in to ' + a.id, stack(area, lost, row(other, space(), again)), {
+      onClose: () => {
+        closed = true;
+        clearTimeout(timer);
+        void call('pair.cancel', { id })
+          .catch(() => {})
+          .finally(refresh);
+      },
     });
     async function poll() {
       try {
@@ -306,15 +281,16 @@ export function administration({ refresh, stop, accounts }) {
         if (closed) return;
         lost.hidden = true;
         if (step.state === 'connected') {
-          await done('Connected. History will sync in the background.');
+          await done('Connected. Earlier messages come in the background.', () => !closed);
           return;
         }
         if (step.state === 'error') throw Object.assign(Error(step.text), { final: true });
         if (step.state === 'question') {
           const answer = input('password');
+          answer.autocomplete = 'one-time-code';
           const submit = primary('Continue', async () => {
             const { value } = answer;
-            if (!value) throw Error('Enter a response.');
+            if (!value) throw Error('Enter the answer.');
             area.replaceChildren(muted('Waiting for confirmation…'));
             try {
               await call('pair.answer', { id, nonce: step.nonce, value });
@@ -323,36 +299,34 @@ export function administration({ refresh, stop, accounts }) {
               if (!closed) void poll();
             }
           });
+          submit.type = 'submit';
           area.replaceChildren(...(step.note ? [hint(step.note)] : []), field(step.text, answer), submit);
           answer.focus();
           return;
         }
         if (step.state === 'qr' && latest !== JSON.stringify(step.matrix)) {
           latest = JSON.stringify(step.matrix);
-          const qr = el('canvas', 'qr');
-          qr.width = qr.height = (step.matrix.length + 8) * 6;
-          const c = qr.getContext('2d');
-          c.fillStyle = '#fff';
-          c.fillRect(0, 0, qr.width, qr.height);
-          c.fillStyle = '#000';
-          step.matrix.forEach((line, y) =>
-            line.forEach((on, x) => {
-              if (on) c.fillRect(24 + x * 6, 24 + y * 6, 6, 6);
-            }),
-          );
           area.replaceChildren(
-            muted('In WhatsApp, choose Linked devices → Link a device and scan this QR code.'),
-            qr,
+            muted('On the phone, open WhatsApp, Linked devices, Link a device, and point it at this code.'),
+            drawQr(step.matrix),
+          );
+          other.hidden = false;
+        }
+        if (step.state === 'code' && latest !== step.text) {
+          latest = step.text;
+          area.replaceChildren(
+            muted('On the phone, open WhatsApp, Linked devices, Link with phone number, and type this code.'),
+            el('strong', 'code', step.text),
           );
         }
-        if (step.state === 'code')
-          area.replaceChildren(muted('Enter this code on your phone.'), el('strong', 'code', step.text));
         timer = setTimeout(poll, 1000);
       } catch (e) {
         if (closed) return;
         if (e.rejected || e.final) {
           area.replaceChildren(hint(e.message));
+          other.hidden = true;
           again.hidden = false;
+          again.focus();
           return;
         }
         // The tunnel dropped for a moment. The pairing goes on without this page.
@@ -362,102 +336,284 @@ export function administration({ refresh, stop, accounts }) {
     }
     void poll();
   }
-  function rename(a) {
-    const alias = input('text', 'New alias');
-    modal(
-      'Rename account',
-      stack(
-        muted(a.id),
-        field('New alias', alias),
-        primary('Preview rename', async () => {
-          const args = { account: a.id, newAlias: value(alias, 'a new alias') };
-          const v = await call('accounts.rename', args);
-          confirmAction(
-            'Rename account?',
-            stack(
-              el('strong', '', a.id + ' → ' + v.newAlias),
-              muted(
-                v.moveDefault
-                  ? 'Move the mirror and saved login.'
-                  : 'Keep the custom mirror directory and move the login.',
-              ),
-              muted('Access scopes will follow this alias. A running account will reconnect.'),
-              v.interruptHistory && hint('History import will be interrupted and restarted.'),
-            ),
-            'Rename',
-            async () => {
-              const result = await call('accounts.rename', { ...args, confirmation: v.confirmation });
-              follow(a.id, { alias: v.newAlias });
-              await done(
-                result.reconnect === 'pending' ? 'Renamed. Reconnection requested.' : 'Account renamed.',
-              );
-            },
-            false,
-          );
-        }),
-      ),
+  function drawQr(matrix) {
+    const qr = el('canvas', 'qr');
+    qr.width = qr.height = (matrix.length + 8) * 6;
+    const c = qr.getContext('2d');
+    c.fillStyle = '#fff';
+    c.fillRect(0, 0, qr.width, qr.height);
+    c.fillStyle = '#000';
+    matrix.forEach((line, y) =>
+      line.forEach((on, x) => {
+        if (on) c.fillRect(24 + x * 6, 24 + y * 6, 6, 6);
+      }),
     );
+    qr.setAttribute('role', 'img');
+    qr.setAttribute('aria-label', 'QR code');
+    return qr;
+  }
+
+  // The way out of a state, from the card or from Manage.
+  async function act(kind, key, here) {
+    if (kind === 'login') return pair(find(key));
+    await call('sync.resume', { account: key });
+    await done(kind === 'resume' ? 'Resumed.' : 'Trying again now.', here);
+  }
+  // It goes on telling what happens while it is open.
+  let update;
+  function account(key) {
+    const { id, quota } = find(key) ?? {};
+    if (quota === undefined) return;
+    const args = { account: key };
+    const sync = (op, extra, message) => async (here) => {
+      await call('sync.' + op, { ...args, ...extra });
+      await done(message, here);
+    };
+    const limit = input('text', 'No limit', quota ? String(Number((quota / GB).toFixed(2))) : '');
+    limit.inputMode = 'decimal';
+    const saveLimit = button('Save', async (here) => {
+      const typed = limit.value.trim();
+      if (typed && !/^\d+([.,]\d{1,2})?$/.test(typed))
+        throw Error('Enter a number of GB, such as 20 or 1.5, or leave it empty.');
+      const gb = Number(typed.replace(',', '.'));
+      await call('accounts.configure', { ...args, quota: Math.round(gb * GB) });
+      await done(gb ? 'Limit saved.' : 'Limit removed.', here);
+    });
+    limit.onkeydown = (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      saveLimit.click();
+    };
+    const older = (farther) => {
+      const days = select(farther);
+      const bring = (here) =>
+        sync('history', { days: Number(days.value) }, 'Older messages are on their way.')(here);
+      return row(field('Bring older messages', days), button('Bring', bring));
+    };
+    const retryFailed = async (here) => {
+      const { requested } = await call('attachments.retry', args);
+      await done(plural(requested, 'file') + ' asked for again.', here);
+    };
+    const title = (text, on = true) => [text, on, () => el('h3', '', text)];
+    const body = stack();
+    const draw = () => {
+      const a = find(key);
+      // It is gone, or has another name now.
+      if (a?.id !== id) return closeDialog();
+      const state = describe(a),
+        active = !['offline', 'files only', 'login required', 'login requested'].includes(a.status),
+        connected = a.status === 'connected';
+      const since = active ? (a.since === 'all' ? ', from all dates' : ' since ' + date(a.since)) : '',
+        messages = plural(a.messages, 'message') + since;
+      const farther = (a.since === 'all' ? [] : spans).filter(
+        ([days]) => !days || Date.now() - days * 86400000 < Date.parse(a.since) - 86400000,
+      );
+      const files = [
+        ['Used', bytes(a.size)],
+        ['To download', downloading(a)],
+        ['Waiting for space', a.waitingForSpace],
+        ['Waiting for the phone', a.waitingForPhone],
+        ['Failed', a.failed],
+        ['Nobody has them anymore', a.gone],
+      ].filter(([, fact]) => fact);
+      pieces(body, [
+        [
+          'state',
+          [state.text, a.status],
+          () => row(providerIcon(a.provider), el('div', 'identity', el('span', '', state.text)), badge(a)),
+        ],
+        ['issue', a.issue || undefined, () => hint(a.issue)],
+        [
+          'act',
+          state.act,
+          () =>
+            row(
+              space(),
+              button(acts[state.act], (here) => act(state.act, key, here), 'primary'),
+            ),
+        ],
+        title('Messages'),
+        ['messages', messages, () => muted(messages)],
+        ['older', connected && farther.length > 0 && farther, () => older(farther)],
+        title('Files and space'),
+        ['files', files, () => facts(files)],
+        [
+          'phone',
+          a.waitingForPhone > 0,
+          () =>
+            muted(
+              'The ones that wait for the phone come a few per minute, while it is online. Keep it on Wi-Fi, because it sends them over its own connection.',
+            ),
+        ],
+        ['failed', a.failed > 0 && connected, () => button('Try the failed files again', retryFailed)],
+        ['limit', 1, () => row(field('Space limit in GB', limit), saveLimit)],
+        [
+          'about the limit',
+          1,
+          () => muted('Empty means no limit. Close to the limit, files wait and messages go on.'),
+        ],
+        title('Synchronization', connected),
+        [
+          'sync',
+          connected,
+          () =>
+            row(
+              button('Pause', sync('pause', {}, 'Paused. New messages wait until you resume.')),
+              button('Sync now', sync('resume', {}, 'Synchronizing.')),
+            ),
+        ],
+        title('Advanced'),
+        // The server or the password may be others now.
+        [
+          'login',
+          state.act === 'retry' && a.status !== 'folder missing',
+          () =>
+            choice(
+              a.provider === 'email' ? 'Change the server or the password' : 'Sign in again',
+              () => pair(a),
+              'user',
+            ),
+        ],
+        ['rename', 1, () => choice('Rename', () => rename(a), 'edit')],
+        [
+          'cleanup',
+          a.status !== 'files only',
+          () => choice('Delete old messages or files', () => cleanup(a), 'trash'),
+        ],
+        ['remove', a.status !== 'files only', () => choice('Remove account', () => remove(a), 'power')],
+      ]);
+    };
+    draw();
+    modal(id, body, {
+      quiet: true,
+      onClose: () => {
+        update = undefined;
+      },
+    });
+    update = draw;
+  }
+  function rename(a) {
+    const alias = input('text', '', a.id);
+    modal(
+      'Rename ' + a.id,
+      stack(
+        field('New name', alias),
+        row(
+          space(),
+          primary('Continue', async (here) => {
+            const args = { account: a.key, newAlias: newName(alias, accounts(), a.id) };
+            const v = await call('accounts.rename', args);
+            if (!here()) return;
+            confirmAction(
+              'Rename account?',
+              stack(
+                el('strong', '', a.id + ' → ' + v.newAlias),
+                muted(v.moveDefault ? 'Its folder gets the new name too.' : 'Its folder stays where it is.'),
+                muted('Access for other programs follows the new name. The account connects again.'),
+                v.interruptHistory && hint('The import of earlier messages stops and starts again.'),
+              ),
+              'Rename',
+              async (still) => {
+                const result = await call('accounts.rename', { ...args, confirmation: v.confirmation });
+                await done(
+                  result.reconnect === 'pending' ? 'Renamed. Connecting again.' : 'Account renamed.',
+                  still,
+                );
+              },
+              false,
+            );
+          }),
+        ),
+      ),
+      { over: true },
+    );
+    alias.select();
   }
   function cleanup(a) {
-    const chat = input('text', 'All chats');
-    const age = input('text', '30d or YYYY-MM-DD', '30d');
+    let chat;
+    const only = choice('All chats', () =>
+      pickChat(a.key, (found) => {
+        chat = found;
+        only.textContent = found?.label ?? 'All chats';
+      }),
+    );
+    const day = input('date'),
+      until = field('Before this date (UTC)', day);
+    const age = select(
+      [
+        ['30d', '30 days ago'],
+        ['90d', '90 days ago'],
+        ['1y', 'One year ago'],
+        ['date', 'Another date…'],
+      ],
+      '90d',
+    );
+    until.hidden = true;
+    age.onchange = () => {
+      until.hidden = age.value !== 'date';
+    };
     const part = select(
       [
-        ['media', 'Media only'],
-        ['text', 'Text and reactions'],
-        ['all', 'All content'],
+        ['media', 'Files only'],
+        ['text', 'Text and reactions only'],
+        ['all', 'Messages and files'],
       ],
       'media',
     );
     modal(
-      'Clean local archive',
+      'Delete old content',
       stack(
-        muted(a.id),
-        field('Chat ID (optional)', chat),
-        field('Older than (UTC)', age),
-        field('Remove', part),
-        primary('Preview cleanup', async () => {
-          const args = { account: a.id, chat: chat.value.trim() || undefined };
-          const [v] = await call('cleanup.preview', {
-            ...args,
-            olderThan: value(age, 'a cutoff'),
-            part: part.value,
-          });
-          if (!v.confirmation) {
-            toast('No matching messages.', true);
-            return;
-          }
-          confirmAction(
-            'Delete local content?',
-            stack(
-              hint('This cannot be undone. Provider history stays intact.'),
-              muted(a.id + ' · ' + (args.chat || 'All chats') + ' · ' + part.selectedOptions[0].textContent),
-              muted('Before ' + when(v.before)),
-              el(
-                'strong',
-                '',
-                count(v.messages) +
-                  ' messages · ' +
-                  count(v.attachments) +
-                  ' files · ~' +
-                  bytes(v.estimatedBytes),
+        muted('It only deletes what is saved here. ' + titleCase(a.provider) + ' keeps its own messages.'),
+        el('div', 'field', el('span', '', 'From'), only),
+        field('Older than', age),
+        until,
+        field('What to delete', part),
+        row(
+          space(),
+          primary('Continue', async (here) => {
+            const args = { account: a.key, chat: chat?.id };
+            const [v] = await call('cleanup.preview', {
+              ...args,
+              olderThan: age.value === 'date' ? value(day, 'a date') : age.value,
+              part: part.value,
+            });
+            if (!here()) return;
+            if (!v.confirmation) throw Error('Nothing that old was found.');
+            confirmAction(
+              'Delete from this archive?',
+              stack(
+                hint('This cannot be undone.'),
+                muted(
+                  a.id + ' · ' + (chat?.label ?? 'All chats') + ' · ' + part.selectedOptions[0].textContent,
+                ),
+                muted('Before ' + when(v.before)),
+                el(
+                  'strong',
+                  '',
+                  plural(v.messages, 'message') +
+                    ' · ' +
+                    plural(v.attachments, 'file') +
+                    ' · about ' +
+                    bytes(v.estimatedBytes),
+                ),
               ),
-            ),
-            'Delete locally',
-            async () => {
-              await call('cleanup.confirm', { ...args, confirmation: v.confirmation });
-              await done('Local cleanup complete.');
-            },
-          );
-        }),
+              'Delete',
+              async (still) => {
+                await call('cleanup.confirm', { ...args, confirmation: v.confirmation });
+                await done('Deleted from this archive.', still);
+              },
+            );
+          }),
+        ),
       ),
+      { over: true },
     );
   }
   function remove(a) {
-    const choice = select(
+    const keep = select(
       [
-        ['offline', 'Keep searchable archive offline'],
-        ['files', 'Keep files only and detach index'],
+        ['offline', 'Keep messages and files here'],
+        ['files', 'Keep only the files on disk'],
       ],
       'offline',
     );
@@ -466,98 +622,34 @@ export function administration({ refresh, stop, accounts }) {
       'Remove account',
       stack(
         hint(
-          'Disconnect and delete the saved login for ' +
+          'It disconnects ' +
             a.id +
-            '. Files-only mode drops the search index and receipts.',
+            ' and deletes its saved login. Nothing is deleted at ' +
+            titleCase(a.provider) +
+            '.',
         ),
-        field('Retention', choice),
-        field('Type the alias to confirm', confirm),
-        button(
-          'Remove account',
-          async () => {
-            if (confirm.value !== a.id) throw Error('The alias does not match.');
-            const result = await call('accounts.remove', {
-              account: a.id,
-              keep: choice.value,
-              confirm: confirm.value,
-            });
-            await done(result.notice || 'Account removed.');
-          },
-          'danger',
-        ),
-      ),
-    );
-  }
-  function account(a) {
-    const args = { account: a.id };
-    const quota = input('number', '', Math.ceil(a.quota / MiB));
-    const days = input('number', '', 0);
-    const sync = (mode, heading, detail, extra = {}) =>
-      confirmAction(
-        heading,
-        muted(detail),
-        'Continue',
-        async () => {
-          await call('sync.' + mode, { ...args, ...extra });
-          await done('Synchronization updated.');
-        },
-        false,
-      );
-    const paused = a.status === 'paused';
-    const active = paused || a.status === 'connected';
-    modal(
-      'Manage account',
-      stack(
-        row(providerIcon(a.provider), el('strong', '', a.id), space(), status(a)),
-        a.issue && hint(a.issue),
-        muted(
-          count(a.messages) +
-            ' messages · ' +
-            bytes(a.size) +
-            ' used · ' +
-            count(a.pending) +
-            ' pending · ' +
-            count(a.failed) +
-            ' failed',
-        ),
-        !active && setting('Connect account', () => pair(a), 'plus'),
-        setting('Rename alias', () => rename(a), 'edit'),
+        field('What stays here', keep),
+        field('Type ' + a.id + ' to confirm', confirm),
         row(
-          field('Quota in MiB (0 for no limit)', quota),
-          button('Save quota', async () => {
-            await call('accounts.configure', { ...args, quota: number(quota) * MiB });
-            await done('Quota updated.');
-          }),
+          space(),
+          button('Cancel', back, 'cancel'),
+          button(
+            'Remove account',
+            async (here) => {
+              if (confirm.value.trim() !== a.id) throw Error('The name does not match.');
+              const result = await call('accounts.remove', {
+                account: a.key,
+                keep: keep.value,
+                confirm: a.id,
+              });
+              await done(result.notice || 'Account removed.', here);
+            },
+            'danger',
+          ),
         ),
-        active && el('h3', '', 'Synchronization'),
-        active && muted('History from ' + (a.since === 'all' ? 'all available dates' : when(a.since))),
-        active &&
-          row(
-            !paused &&
-              button('Pause', () =>
-                sync('pause', 'Pause sync?', 'Keep the saved login and stop synchronization.'),
-              ),
-            button(paused ? 'Resume' : 'Retry sync', () =>
-              sync('resume', 'Resume and retry?', 'Failed media downloads will be queued again.'),
-            ),
-          ),
-        active &&
-          row(
-            field('History in days (0 for all)', days),
-            button('Extend history', () =>
-              sync('history', 'Extend history?', 'This also retries failed downloads.', {
-                days: number(days, 100000),
-              }),
-            ),
-          ),
-        a.status !== 'files only' &&
-          row(
-            button('Clean archive', () => cleanup(a), 'danger-outline'),
-            space(),
-            button('Remove account', () => remove(a), 'danger-outline'),
-          ),
       ),
+      { over: true },
     );
   }
-  return { settings, account, add };
+  return { settings, account, add, act, open, update: () => update?.() };
 }

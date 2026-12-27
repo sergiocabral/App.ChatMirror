@@ -1,6 +1,7 @@
 import { hash } from '../core/disk.ts';
 import {
   check,
+  fold,
   Refused,
   target as recipient,
   Uncertain,
@@ -10,7 +11,7 @@ import {
   type Sent,
 } from '../core/model.ts';
 import { asChat, inOrder, record, type Mirror, type Row } from './mirror.ts';
-import { canonical, displayName, relate } from './addresses.ts';
+import { canonical, displayName, named, relate } from './addresses.ts';
 import { browseChats } from './browse.ts';
 import { Transfers } from './transfer.ts';
 import type { Sessions } from '../core/sessions.ts';
@@ -86,6 +87,7 @@ export class Messenger {
     offset: number,
     allowed?: string[],
   ) {
+    const show = named(this.sessions.s, a, allowed);
     const where = ['account=?'];
     const params: (string | number)[] = [a.id];
     if (chat) {
@@ -97,9 +99,9 @@ export class Messenger {
       params.push(JSON.stringify(allowed));
     }
     if (query) {
-      where.push(`(instr(lower(json_extract(data,'$.text')),lower(?))>0 OR EXISTS
-    (SELECT 1 FROM json_each(messages.data,'$.versions') WHERE instr(lower(json_extract(value,'$.text')),lower(?))>0))`);
-      params.push(query, query);
+      where.push(`(instr(fold(concat_ws(char(10),json_extract(data,'$.text'),json_extract(data,'$.media.name'))),?)>0 OR EXISTS
+    (SELECT 1 FROM json_each(messages.data,'$.versions') WHERE instr(fold(json_extract(value,'$.text')),?)>0))`);
+      params.push(fold(query), fold(query));
     }
     return this.sessions.s
       .all<Row>(
@@ -112,7 +114,54 @@ export class Messenger {
         limit,
         offset,
       )
-      .map(record);
+      .map((row) => show(record(row)));
+  }
+  // A stretch of a conversation, the newest first. Its messages say where it is, because others keep arriving.
+  // Nothing comes back if it is still the known one.
+  page(
+    a: Account,
+    chat: string,
+    at: { older?: string; newer?: string; around?: string; since?: number; until?: number; known?: string },
+  ) {
+    const { s, m } = this.sessions,
+      show = named(s, a),
+      size = 50;
+    const beside = (id: string, newer: boolean, limit = size) => m.beside(a, chat, id, newer, limit);
+    let rows: Row[];
+    const middle = at.around ? m.row(a, chat, at.around) : undefined;
+    check(!at.around || middle, 'Message not found.');
+    if (middle)
+      rows = [...beside(middle.id, true, size / 2).reverse(), middle, ...beside(middle.id, false, size / 2)];
+    else if (at.older) rows = beside(at.older, false);
+    else if (at.newer) rows = beside(at.newer, true).reverse();
+    else
+      rows = s.all<Row>(
+        `SELECT * FROM messages WHERE account=? AND chat=? AND at BETWEEN ? AND ? ORDER BY ${inOrder('DESC')} LIMIT ?`,
+        a.id,
+        chat,
+        at.since ?? 0,
+        at.until ?? Number.MAX_SAFE_INTEGER,
+        at.since === undefined ? size : 4 * size,
+      );
+    const [first, last] = [rows[0], rows.at(-1)];
+    const quote = (id: string) => {
+      const row = m.row(a, chat, id);
+      if (!row) return;
+      const { from, mine, text, media } = show(record(row));
+      return { from, mine, text: text.slice(0, 200), file: media && { name: media.name, mime: media.mime } };
+    };
+    const stretch = {
+      rows: rows.map((row) => {
+        const r = show(record(row));
+        return { ...r, download: row.download, quote: r.replyTo && quote(r.replyTo) };
+      }),
+      // A long stretch comes without its beginning.
+      cut: at.since !== undefined && rows.length === 4 * size,
+      older: !!last && beside(last.id, false, 1).length > 0,
+      newer: !!first && beside(first.id, true, 1).length > 0,
+    };
+    const mark = hash(JSON.stringify(stretch));
+    return mark === at.known ? { mark } : { ...stretch, mark };
   }
   receipt(owner: string, a: Account, key: string) {
     const request = hash(owner + '\n' + key),

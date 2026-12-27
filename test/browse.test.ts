@@ -6,9 +6,82 @@ import path from 'node:path';
 import { Store } from '../src/core/store.ts';
 import { Sessions } from '../src/core/sessions.ts';
 import { setProfile } from '../src/core/access.ts';
+import type { RecordData } from '../src/core/model.ts';
 import { Api } from '../src/interfaces/api.ts';
 import { conversations, entryLine } from '../src/interfaces/terminal.ts';
 import type { Entry } from '../src/modules/browse.ts';
+
+test('the name of a person reaches only who may see that conversation', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-names-'));
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
+  const s = new Store();
+  t.after(() => {
+    s.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const sessions = new Sessions(s);
+  const api = new Api(sessions);
+  const a = s.add('example', 'whatsapp', path.join(tmp, 'files'), 0, 0);
+  const [ana, bruno, stranger, group] = ['801@lid', '802@lid', '803@lid', '120363000000000001@g.us'];
+  sessions.m.contact(a, { id: ana, name: 'Mom' });
+  sessions.m.contact(a, { id: bruno, name: bruno, phone: '12025550124' });
+  const chat = { id: group, name: 'Trip' };
+  const add = (id: string, senderId: string, from = senderId) =>
+    sessions.m.ingest(a, { id, chat, at: 1000 * Number(id), mine: false, from, senderId, text: 'Hello' });
+  add('1', ana);
+  add('2', bruno);
+  // Anyone can take an address for a name.
+  add('3', stranger, ana);
+  sessions.m.react(a, group, '3', { type: 'actor', actor: { id: ana }, emoji: '👍', observedAt: 4000 });
+  const limit = (chats: string[]) =>
+    setProfile('limited', { accounts: ['example'], chats: { example: chats }, permissions: ['read'] });
+  const read = async (owner: string) => {
+    const list = (await api.call(owner, 'messages.list', {
+      account: 'example',
+      chat: group,
+    })) as RecordData[];
+    const [{ name }] = list[0].reactions![0].actors;
+    return [...list.map((m) => m.from).toReversed(), name];
+  };
+  limit([group]);
+  assert.deepEqual(await read('owner'), ['Mom', '+12025550124', ana, 'Mom']);
+  assert.deepEqual(await read('limited'), [ana, bruno, ana, undefined]);
+  limit([group, ana]);
+  assert.deepEqual(await read('limited'), ['Mom', bruno, ana, 'Mom']);
+  // Also where nothing tells the author.
+  const direct = { id: bruno, name: bruno };
+  sessions.m.ingest(a, { id: '4', chat: direct, at: 5000, mine: false, from: ana, text: 'It is me' });
+  const [{ from }] = (await api.call('owner', 'messages.list', {
+    account: 'example',
+    chat: bruno,
+  })) as RecordData[];
+  assert.equal(from, ana);
+});
+
+test('whoever has exactly the name comes first, and the others by the last message', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-exact-'));
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
+  const s = new Store();
+  t.after(() => {
+    s.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  const sessions = new Sessions(s);
+  const a = s.add('example', 'telegram', path.join(tmp, 'files'), 0, 0);
+  for (const [n, name] of ['Ana  Lima', 'Ana', 'Mariana', 'Bruno', 'Ana Lima Prado'].entries())
+    sessions.m.ingest(a, {
+      ...{ id: 'm', at: 1000 * (n + 1), mine: false, from: name, text: 'Hello' },
+      chat: { id: String(n), name, kind: 'user' },
+    });
+  const search = async (query: string, limit = 20) => {
+    const args = { account: 'example', view: 'all', query, limit };
+    const found = (await new Api(sessions).call('owner', 'chats.browse', args)) as { rows: Entry[] };
+    return found.rows.map((r) => r.id);
+  };
+  assert.deepEqual(await search(' ANÁ '), ['1', '4', '2', '0']);
+  assert.deepEqual(await search('ana', 1), ['1']);
+  assert.deepEqual(await search('lima'), ['4', '0']);
+});
 
 for (const provider of ['whatsapp', 'telegram'] as const)
   test(provider + ' conversation selection, activity, names, known phones and scopes', async (t) => {

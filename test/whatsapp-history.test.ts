@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { deflateSync } from 'node:zlib';
 import { proto } from '@whiskeysockets/baileys';
 import { dayMs } from '../src/core/model.ts';
+import { Store } from '../src/core/store.ts';
+import { Messenger } from '../src/modules/messenger.ts';
 import { until } from './until.ts';
-import { me, now, past, people, whatsapp } from './whatsapp-server.ts';
+import { group, me, now, past, people, refusal, whatsapp } from './whatsapp-server.ts';
 
 const [ana, bruno] = people;
 const chat = ana.lid + '@lid';
@@ -157,10 +159,11 @@ test('a conversation that takes the phone too long does not end there', async (t
   const { server, sessions, account, clients, saved } = await whatsapp(t);
   const { chats, messages } = past('m', 200);
   for (const [i, message] of messages.entries()) message.messageTimestamp = now() - (i + 1) * 7200;
+  const late = Promise.withResolvers<void>();
   let slow = 2;
   server.phone = async (chat, id) => {
     if (!chat.startsWith(ana.lid)) return {};
-    if (slow-- > 0) await new Promise((resolve) => setTimeout(resolve, 45 * 20));
+    if (slow-- > 0) await late.promise;
     const from = messages.findIndex(({ key }) => key.id === id) + 1;
     return { messages: messages.slice(from, from + 50) };
   };
@@ -176,6 +179,7 @@ test('a conversation that takes the phone too long does not end there', async (t
   await pass();
   const known = () => saved().filter((m) => m.chat.id === chat).length;
   assert.equal(known(), 100);
+  late.resolve();
   await until(() => known() === 150);
   await until(() => sessions.clients.get('demo')!.again < Infinity);
   sessions.clients.get('demo')!.again = 0;
@@ -185,33 +189,312 @@ test('a conversation that takes the phone too long does not end there', async (t
   assert.equal(sessions.status(account()).issue, '');
 });
 
+test('the past of a group tells who wrote, also where an earlier version did not know', async (t) => {
+  const { server, store, sessions, account, clients, open, quiet } = await whatsapp(t);
+  const photos = ['g60', 'g59', 'g58'];
+  const expired = new Set(photos);
+  server.serveFile = (id) => (expired.has(id) ? new Response('', { status: 410 }) : undefined);
+  // The phone finds a message of a group by its author.
+  server.file = async ({ key, message }) => {
+    if (!key.participant) throw refusal('NOT_FOUND', 404);
+    expired.delete(key.id!);
+    return { key, message };
+  };
+  const images = new Map<string, proto.IMessage>();
+  for (const id of photos) {
+    const file = await server.upload(id, Buffer.from('Photo ' + id), 'image');
+    images.set(id, { imageMessage: { ...file, mimetype: 'image/jpeg' } });
+  }
+  // Some phones name the author beside the key.
+  const messages = Array.from({ length: 120 }, (_, i) => ({
+    key: { id: 'g' + (120 - i), remoteJid: group, fromMe: false },
+    participant: [bruno, ana][i % 2].lid + '@lid',
+    messageTimestamp: now() - 3600 - i * 60,
+    message: images.get('g' + (120 - i)) ?? { conversation: 'Hello' },
+  }));
+  const chats = [{ id: group, name: 'Trip' }];
+  await sessions.connect(account());
+  const { ev } = clients[0].socket!;
+  // This is all that an earlier version saw.
+  server.history(clients[0].socket!, { chats, messages: messages.map(({ participant, ...m }) => m) });
+  const fresh = { id: 'fresh', remoteJid: group, fromMe: false, participant: ana.lid + '@lid' };
+  const hello = { key: fresh, messageTimestamp: now(), message: { conversation: 'Hello' } };
+  ev.emit('messages.upsert', { type: 'notify', messages: [hello] });
+  await quiet();
+  sessions.boot();
+  await until(() => store.usage('demo').failed === 3);
+  // Without its author, the phone would only say that a file is gone.
+  assert.deepEqual(server.askedFiles, []);
+  assert.equal(sessions.m.message(account(), group, 'g60').media!.error, 'its author is not known yet');
+  sessions.m.contact(account(), { id: ana.lid + '@lid', name: 'Ana' });
+  sessions.m.flush(account(), -1);
+  sessions.m.contact(account(), { id: bruno.lid + '@lid', name: bruno.lid + '@lid', phone: bruno.phone });
+  await sessions.stop(account(), false);
+  const authors = (all: typeof sessions) => {
+    const list = new Messenger(all).list(all.s.account('demo'), group, undefined, 200, 0);
+    const names = list.map((m) => m.from);
+    return Object.fromEntries(
+      [...new Set(names)].map((name) => [name, names.filter((n) => n === name).length]),
+    );
+  };
+  assert.deepEqual(authors(sessions), { Ana: 1, Unknown: 120 });
+
+  server.phone = (_, id) => {
+    const from = messages.findIndex(({ key }) => key.id === id) + 1;
+    return { messages: messages.slice(from, from + 50) };
+  };
+  server.asked = [];
+  const again = async (rewrite: boolean, check: (next: typeof sessions) => Promise<void> | void) => {
+    const updated = new Store(),
+      next = open(updated);
+    const waiting = updated.all('SELECT * FROM pages WHERE dirty=1').length;
+    try {
+      assert.equal(waiting > 0, rewrite);
+      next.boot();
+      await until(() => next.status(updated.account('demo')).syncing);
+      await until(() => !next.status(updated.account('demo')).syncing);
+      await check(next);
+    } finally {
+      await next.shutdown();
+      updated.close();
+    }
+  };
+  store.db.exec('PRAGMA user_version=1');
+  // Some files still waited, and an earlier version may have taken one for gone.
+  store.run("UPDATE messages SET download='pending' WHERE id='g59'");
+  store.run("INSERT INTO attempts VALUES('demo',?,'g59',0,?)", group, Date.now() + dayMs);
+  store.run("UPDATE messages SET download='gone' WHERE id='g58'");
+  await again(true, async (next) => {
+    const a = next.s.account('demo');
+    assert.deepEqual(
+      server.asked.map((a) => a.id),
+      ['fresh', 'g71', 'g21', 'g1'],
+    );
+    assert.deepEqual(authors(next), { Ana: 61, ['+' + bruno.phone]: 60 });
+    // Now the phone can find the files.
+    const file = (id: string) => next.m.message(a, group, id).media?.file;
+    await until(() => photos.every(file), 'the files of the group');
+    const folder = next.m.dir(a, group);
+    assert.deepEqual(
+      photos.map((id) => fs.readFileSync(path.join(folder, file(id)!), 'utf8')),
+      ['Photo g60', 'Photo g59', 'Photo g58'],
+    );
+    // The pages on disk have the names too.
+    next.m.flush(a, -1);
+    const pages = fs.readdirSync(folder).filter((name) => name.endsWith('.md'));
+    const text = pages.map((name) => fs.readFileSync(path.join(folder, name), 'utf8')).join('');
+    assert.equal(text.match(/UTC — Ana$/gm)?.length, 61);
+    assert.ok(!/UTC — .*@/.test(text));
+  });
+  // Nobody asks twice.
+  await again(false, () => assert.equal(server.asked.length, 4));
+});
+
+test('the search for authors goes on until every group had its turn', async (t) => {
+  const { store, sessions, account, open } = await whatsapp(t);
+  store.run("UPDATE accounts SET identity='me',active=1,paused=1");
+  sessions.m.verify(account(), true);
+  const at = Date.now() - 5 * dayMs;
+  const add = (id: string, minutes: number, senderId?: string) =>
+    sessions.m.ingest(account(), {
+      id,
+      chat: { id: group, name: 'Trip' },
+      at: at + minutes * 60000,
+      from: senderId ?? group,
+      senderId,
+      mine: false,
+      text: 'Hello',
+    });
+  add('first', 0);
+  add('lost', 1);
+  add('next', 2, ana.lid + '@lid');
+  add('last', 3, ana.lid + '@lid');
+  const version = () => store.one<{ user_version: number }>('PRAGMA user_version')!.user_version;
+  const marks = () =>
+    store
+      .all<{ account: string; since: number }>('SELECT account,since FROM history')
+      .map(({ account, since }) => [account, (since - at) / 60000]);
+  const start = () => {
+    const again = new Store();
+    again.close();
+  };
+  // Older messages may still wait in the queue of an earlier version, and they have no author either.
+  store.db.exec(
+    "PRAGMA user_version=1; INSERT INTO arrivals(account,identity,data) VALUES('demo','me','{}')",
+  );
+  start();
+  assert.equal(version(), 1);
+  assert.deepEqual(marks(), [['demo', 2]]);
+  store.db.exec('DELETE FROM arrivals');
+  start();
+  assert.equal(version(), 2);
+  // A person who asks for more days does not end the search. The other accounts are not asked again.
+  store.add('other', 'whatsapp', undefined, 30, 0);
+  store.db.exec(`INSERT INTO messages(account,chat,id,at,day,data)
+ SELECT 'other',chat,id,at,day,data FROM messages WHERE id='lost'; DELETE FROM history`);
+  const next = open(store);
+  t.mock.method(next, 'connect', async () => {});
+  await next.resume(account(), 90);
+  assert.deepEqual(marks(), [['demo', 2]]);
+});
+
 test('files that only the phone still has wait for it, and the others go on', async (t) => {
   const { server, store, sessions, account, clients, stanza, quiet } = await whatsapp(t);
-  const expired = new Set(['gone', 'late']);
+  const expired = new Set(['gone', 'refused', 'late', 'ignored']);
   server.serveFile = (id) => (expired.has(id) ? new Response('', { status: 410 }) : undefined);
   const media = (id: string) => sessions.m.message(account(), chat, id).media!;
-  for (const [i, id] of ['fine', 'gone', 'late'].entries()) {
+  for (const [i, id] of ['fine', 'gone', 'refused', 'late', 'ignored'].entries()) {
     const file = await server.upload(id, Buffer.from('File ' + id), 'image');
     server.hold(await stanza(ana, id, { imageMessage: { ...file, mimetype: 'image/jpeg' } }, now() - 60 + i));
   }
   await sessions.connect(account());
   sessions.boot();
   await quiet();
-  // The phone is away. The newest file has to wait for it, and the oldest does not.
+  // The phone is away. The newest files have to wait for it, and the oldest does not.
   await until(() => media('fine').file, 'the file that WhatsApp still has');
-  assert.deepEqual([store.usage('demo').pending, store.usage('demo').failed], [2, 0]);
-  // After a silence, nobody insists.
-  assert.deepEqual(server.askedFiles, ['late']);
+  const files = () => {
+    const { pending, waitingForPhone, failed, gone } = store.usage('demo');
+    return [pending, waitingForPhone, failed, gone];
+  };
+  assert.deepEqual(files(), [4, 4, 0, 0]);
+  // After two silences, nobody insists. The others go first, each with a turn of its own, seconds apart.
+  assert.deepEqual(server.askedFiles, ['ignored', 'late']);
+  const { second } = clients[0];
+  const turns = store.all<{ id: string; after: number }>('SELECT id,after FROM attempts ORDER BY after');
+  assert.deepEqual(
+    turns.map((r) => r.id),
+    ['refused', 'gone', 'ignored', 'late'],
+  );
+  assert.ok(Math.abs(turns[1].after - turns[0].after - 10 * second) < second);
+  assert.ok(turns[0].after > Date.now() + 500 * second);
   const saved = path.join(sessions.m.dir(account(), chat), media('fine').file!);
   assert.equal(fs.readFileSync(saved, 'utf8'), 'File fine');
-  server.file = async ({ key, message }) => {
-    if (key.id === 'gone') throw Object.assign(Error('Not found'), { output: { statusCode: 404 } });
-    expired.delete('late');
-    return { key, message };
+  // Back again, it ignores one of the files. That does not hold the others.
+  const silence = server.file;
+  server.file = async (wanted) => {
+    const { id } = wanted.key;
+    if (id === 'gone') throw refusal('NOT_FOUND', 404);
+    if (id === 'refused') throw refusal('GENERAL_ERROR', 418);
+    if (id === 'ignored') return silence(wanted);
+    expired.delete(id!);
+    return wanted;
   };
-  Object.assign(clients[0], { phoneFree: 0 });
+  Object.assign(clients[0], { phoneFree: 0, phoneAnswers: true, expired: new Map() });
+  server.askedFiles = [];
   await sessions.resume(account());
-  await until(() => media('late').file && media('gone').error, 'the answers of the phone');
+  await until(() => store.usage('demo').pending === 1, 'the answers of the phone');
+  assert.deepEqual(server.askedFiles, ['ignored', 'late', 'refused', 'gone']);
+  assert.ok(media('late').file);
   assert.equal(media('gone').error, 'no longer on the phone');
-  assert.deepEqual([store.usage('demo').pending, store.usage('demo').failed], [0, 1]);
+  assert.equal(media('refused').error, 'the phone could not send it (GENERAL_ERROR)');
+  assert.deepEqual(files(), [1, 1, 1, 1]);
+  // The silence counts as a try.
+  const [again, ...rest] = store.all<{ id: string; tries: number }>('SELECT id,tries FROM attempts');
+  assert.deepEqual([again.id, again.tries, rest.length], ['ignored', 1, 0]);
+  // Only what may still come is asked for again, unless a person names the file.
+  assert.equal(sessions.refetch(account()), 1);
+  assert.equal(sessions.refetch(account(), chat, 'gone'), 1);
+  assert.equal(sessions.refetch(account(), chat, 'fine'), 0);
+});
+
+// These files are only on the phone, the first one the newest.
+async function expiredFiles(t: TestContext, ids: string[]) {
+  const phone = await whatsapp(t);
+  const { server, store, sessions, account, clients, stanza, quiet } = phone;
+  const expired = new Set(ids);
+  server.serveFile = (id) => (expired.has(id) ? new Response('', { status: 410 }) : undefined);
+  for (const [i, id] of ids.toReversed().entries()) {
+    const file = await server.upload(id, Buffer.from('File ' + id), 'video');
+    server.hold(await stanza(ana, id, { videoMessage: { ...file, mimetype: 'video/mp4' } }, now() - 60 + i));
+  }
+  await sessions.connect(account());
+  clients[0].second = 50;
+  await quiet();
+  return {
+    ...phone,
+    expired,
+    // The clock of the phone runs faster here, and so does the one that looks for files.
+    start: () => {
+      const timer = setInterval(() => sessions.tick(), 20);
+      t.after(() => clearInterval(timer));
+    },
+    media: (id: string) => sessions.m.message(account(), chat, id).media!,
+    attempt: (id: string) =>
+      store.one<{ tries: number; after: number }>('SELECT tries,after FROM attempts WHERE id=?', id),
+  };
+}
+test('the phone sends each file once, and its late answer still counts', async (t) => {
+  const files = ['slow', 'useless', 'old'];
+  const { server, store, sessions, account, start, media, expired, attempt } = await expiredFiles(t, files);
+  const sent = Promise.withResolvers<void>();
+  server.file = async (wanted) => {
+    const id = wanted.key.id!;
+    // This one takes longer than anyone waits.
+    if (id === 'slow') await sent.promise;
+    if (id !== 'useless') expired.delete(id);
+    return wanted;
+  };
+  start();
+  await until(() => media('old').file && attempt('useless')?.tries === 1, 'the other turns');
+  assert.deepEqual([attempt('slow')!.tries, media('slow').error], [1, 'waiting for the phone']);
+  const look = async () => {
+    store.run("UPDATE attempts SET after=0 WHERE id='slow'");
+    sessions.wake('demo');
+    await until(() => attempt('slow')?.after !== 0, 'a look at the slow one');
+  };
+  // Nobody asks for it again while it may be on its way, not even without others in the line.
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  await look();
+  assert.equal(media('slow').file, undefined);
+  sent.resolve();
+  await until(async () => {
+    await look();
+    return media('slow').file;
+  }, 'the slow file');
+  assert.equal(
+    fs.readFileSync(path.join(sessions.m.dir(account(), chat), media('slow').file!), 'utf8'),
+    'File slow',
+  );
+  // WhatsApp does not have this one, not even after the phone sent it. That is a failure like any other.
+  assert.equal(media('useless').error, 'unavailable (410)');
+  assert.deepEqual(server.askedFiles.toSorted(), files.toSorted());
+});
+test('files that the phone ignored before take the turns that nobody else needs', async (t) => {
+  const files = ['one', 'two', 'three', 'four'];
+  const { server, store, start, media, expired } = await expiredFiles(t, files);
+  server.file = async (wanted) => {
+    expired.delete(wanted.key.id!);
+    return wanted;
+  };
+  for (const id of files) store.run("INSERT INTO attempts VALUES('demo',?,?,1,0)", chat, id);
+  start();
+  // One turn after the other, without ten minutes between them.
+  await until(() => files.every((id) => media(id).file), 'all files');
+});
+test('a file that the phone ignored before waits while others have their turns', async (t) => {
+  const { server, store, start, media, expired } = await expiredFiles(t, ['first', 'second', 'ignored']);
+  server.file = async (wanted) => {
+    expired.delete(wanted.key.id!);
+    return wanted;
+  };
+  store.run("INSERT INTO attempts VALUES('demo',?,'ignored',1,0)", chat);
+  start();
+  await until(() => media('first').file && media('second').file, 'the others');
+  // The next two turns pass without it.
+  await new Promise((resolve) => setTimeout(resolve, 1200));
+  assert.deepEqual(server.askedFiles.toSorted(), ['first', 'second']);
+});
+test('the file that a person asks for goes first', async (t) => {
+  const others = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
+  const { server, sessions, account, start, media, expired } = await expiredFiles(t, [...others, 'wanted']);
+  server.file = async (wanted) => {
+    expired.delete(wanted.key.id!);
+    return wanted;
+  };
+  start();
+  await until(() => server.askedFiles.length === 1);
+  assert.equal(sessions.refetch(account(), chat, 'wanted'), 1);
+  await until(() => media('wanted').file, 'the file that the person wants');
+  // The next one in the line may already be on its way.
+  assert.ok(server.askedFiles.indexOf('wanted') <= 2);
 });

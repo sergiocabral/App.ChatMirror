@@ -18,7 +18,7 @@ Use the exact IDs returned by the app, including suffixes, minus signs and case.
 
 ### Read reactions
 
-`messages list` and `messages search` include two optional fields on each original message. The same records are returned by RPC and MCP with existing account, chat and read permissions. Search still matches message text and older text versions. To inspect reactions on a known message, list its chat and select the original ID.
+`messages list` and `messages search` include two optional fields on each original message. The same records are returned by RPC and MCP with existing account, chat and read permissions. Search matches message text, older text versions and file names, and ignores capitals and accents. `from` is the name of the sender where the account knows one, and `senderId` keeps the address. A profile limited to some conversations gets no name that comes from another one. To inspect reactions on a known message, list its chat and select the original ID.
 
 - `reactions` is the latest observed list of `{emoji, count, actors}` groups. Each visible actor has `id` and may have `name` and `at` (Unix milliseconds). `me` identifies the linked account. An empty list after a removal preserves the history. Absent fields mean no recorded reaction data.
 - `reactionHistory` contains changes with `observedAt` in Unix milliseconds. WhatsApp `actor` events identify the actor, the emoji (null for removal) and the event ID when available. Telegram `snapshot` events contain `reactions` and may have `partial: true`. Read [provider limits](./operations.md#reactions) before attributing reactions to specific people.
@@ -47,10 +47,13 @@ Only send with explicit permission for the selected account, destination and con
 ./bin/chatmirror sync resume --account personal-wa
 ./bin/chatmirror sync history --account personal-wa --days 90
 ./bin/chatmirror attachments retry --account personal-wa --limit 50
+./bin/chatmirror attachments retry --account personal-tg --chat 12345 --message 42
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 1y --part media
 ```
 
-For email use `--provider email`. The default is then the whole inbox. Add and reconnect request a local login. They never accept login credentials. Use **I** at the terminal or **Manage → Connect account** in the owner web interface. For cleanup, review the counts first. The exact account and any `--chat` filter must match the preview. For `--account '*'`, review and confirm each result separately. The following operations change local state and require explicit owner approval.
+`attachments retry` asks again for the newest files that failed, up to `--limit`. With `--chat` and `--message` it asks for that one, before all the others and even if nobody had it the last time.
+
+For email use `--provider email`. The default is then the whole inbox. Add and reconnect request a local login. They never accept login credentials. Use **I** at the terminal or **Sign in** on its card in the owner web interface. For cleanup, review the counts first. The exact account and any `--chat` filter must match the preview. For `--account '*'`, review and confirm each result separately. The following operations change local state and require explicit owner approval.
 
 ```sh
 ./bin/chatmirror cleanup confirm --account personal-wa --confirmation PREVIEW_UUID

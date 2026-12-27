@@ -39,9 +39,9 @@ Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.
 
 Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
-### Upgrading to 1.5.0
+### Upgrading to 1.6.0
 
-Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. The first synchronization reads the whole period once more, which may take hours in a large account. The database only gains tables that 1.4.0 ignores, so you can go back.
+Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that 1.4.0 ignores, so you can go back. Reload any open web page.
 
 ### Upgrading to 1.2.1
 

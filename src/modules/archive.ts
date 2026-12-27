@@ -6,7 +6,7 @@ import { check, type Account, type Chat, type RecordData } from '../core/model.t
 import { checkDirectory, exists } from '../core/maintenance.ts';
 import { record, type Row, type Room } from './mirror.ts';
 import { applyReaction } from './reactions.ts';
-import { mediaName, parsePage, render } from './transcript.ts';
+import { mediaName, nameless, parsePage, render } from './transcript.ts';
 import { normalizeActors, type Pair } from './addresses.ts';
 
 function checksum(file: string) {
@@ -85,10 +85,8 @@ export function readArchive(a: Account, pair: Pair, chat: Chat, rooms: Room[], r
     for (const [day, page] of Map.groupBy(input, (r) => r.day)) {
       expected.add(day + '.md');
       const existing = fs.readFileSync(filePath(dir, day + '.md'), 'utf8');
-      check(
-        existing === body(day, page) || existing === body(day, page.toSorted(byId)),
-        'Modified or inconsistent Markdown page.',
-      );
+      const same = (rows: Row[]) => nameless(existing) === nameless(body(day, rows));
+      check(same(page) || same(page.toSorted(byId)), 'Modified or inconsistent Markdown page.');
       oldBytes += Buffer.byteLength(existing);
     }
     for (const row of input) {

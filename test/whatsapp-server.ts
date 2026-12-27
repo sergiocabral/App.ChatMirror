@@ -81,6 +81,9 @@ export const people = [
 ];
 // The server knows this one, and the account does not.
 export const stranger = { name: 'Dora', phone: '12025550126', lid: '900000000126' };
+// What the library throws when the phone answers without the file.
+export const refusal = (reason: string, statusCode: number) =>
+  Object.assign(Error('Media re-upload failed by device (' + reason + ')'), { output: { statusCode } });
 export const group = '120363000000000001@g.us';
 // What the phone sends about one conversation, the newest first.
 export const past = (prefix: string, count: number, at = Date.now() - dayMs, { lid, name } = people[0]) => ({

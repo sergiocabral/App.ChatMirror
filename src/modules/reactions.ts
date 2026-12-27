@@ -2,6 +2,7 @@ import type { Reaction, ReactionChange, Reactor, RecordData } from '../core/mode
 
 type Single = Extract<ReactionChange, { type: 'actor' }>;
 const time = (event: Single) => event.actor.at ?? event.observedAt;
+const server = ({ id }: Reactor) => id.split('@')[1];
 
 // Rebuild the current WhatsApp state in provider order. A late event may fill
 // a gap in the timeline without replacing a more recent change by that actor.
@@ -40,15 +41,18 @@ export function applyReaction(m: RecordData, change: ReactionChange) {
     m.reactions = change.reactions;
   } else {
     const { actor, eventId, emoji } = change;
+    // The same event may name a person by the other kind of address. Its ID proves nothing between two of the
+    // same kind, because whoever sends it chooses it.
     const same = history.find(
       (e) =>
         e.type === 'actor' &&
-        e.actor.id === actor.id &&
-        ((eventId && e.eventId === eventId) || (actor.at && actor.at === e.actor.at && emoji === e.emoji)),
+        (e.actor.id === actor.id
+          ? (eventId && e.eventId === eventId) || (actor.at && actor.at === e.actor.at && emoji === e.emoji)
+          : eventId && e.eventId === eventId && server(e.actor) !== server(actor)),
     );
     if (same?.type === 'actor') {
       // The raw upsert can add a push name to an earlier socket event.
-      if (same.actor.name || !actor.name) return false;
+      if (same.actor.name || !actor.name || same.actor.id !== actor.id) return false;
       same.actor.name = actor.name;
     } else {
       const next = history.findIndex((e) => e.type === 'actor' && time(e) > time(change));

@@ -12,6 +12,7 @@ import { Store } from '../src/core/store.ts';
 import { Sessions } from '../src/core/sessions.ts';
 import { Cleanup } from '../src/modules/cleanup.ts';
 import { record } from '../src/modules/mirror.ts';
+import { applyReaction } from '../src/modules/reactions.ts';
 import { parsePage, render } from '../src/modules/transcript.ts';
 import {
   dayMs,
@@ -20,6 +21,7 @@ import {
   type Hooks,
   type Provider,
   type ReactionChange,
+  type RecordData,
 } from '../src/core/model.ts';
 
 const at = Date.now() - dayMs * 3;
@@ -237,6 +239,33 @@ test('WhatsApp reactions and removals use the original direct chat across phone 
   );
   assert.equal(read(phone).reactions?.[0].actors[0].id, 'me');
   assert.equal(store.usage(a.id).messages, 1);
+});
+
+test('one reaction in a group counts once, whichever address the past gives to the person', () => {
+  const m = { id: '1', chat: { id: chat, name: 'Trip' }, at, from: 'Ana', mine: false, text: 'Hi' };
+  const data: RecordData = { ...m, versions: [] };
+  const reacts = (id: string, eventId: string, name?: string): ReactionChange => ({
+    type: 'actor',
+    actor: { id, name, at },
+    emoji: '👍',
+    eventId,
+    observedAt: at,
+  });
+  assert.ok(applyReaction(data, reacts(lid, 'one')));
+  // It is the same one, but only the same address tells the name.
+  assert.ok(!applyReaction(data, reacts(phone, 'one', 'Rae')));
+  assert.deepEqual(data.reactions![0].actors, [{ id: lid, name: undefined, at }]);
+  assert.ok(applyReaction(data, reacts(lid, 'one', 'Rae')));
+  assert.ok(!applyReaction(data, reacts(lid, 'one', 'Another')));
+  const [thumbs] = data.reactions!;
+  assert.deepEqual([thumbs.count, thumbs.actors], [1, [{ id: lid, name: 'Rae', at }]]);
+  assert.ok(applyReaction(data, reacts('789@lid', 'two')));
+  // Another member may repeat the ID of a reaction, and only gets one of their own.
+  assert.ok(applyReaction(data, reacts('654@lid', 'two', 'Bruno')));
+  assert.deepEqual(
+    data.reactions![0].actors.map((a) => a.name),
+    ['Rae', undefined, 'Bruno'],
+  );
 });
 
 test('queued phone reactions wait for their linked LID and never attach to an unrelated chat', async (t) => {

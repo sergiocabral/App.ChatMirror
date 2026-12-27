@@ -6,6 +6,7 @@ import os from 'node:os';
 import { once } from 'node:events';
 import http from 'node:http';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import pkg from '../package.json' with { type: 'json' };
 import { setProfile } from '../src/core/access.ts';
 import { initStorage } from '../src/core/disk.ts';
 import { WebServer } from '../src/web/server.ts';
@@ -138,14 +139,27 @@ test('web API rejects foreign hosts, origins, stale headers, unlisted methods an
     { origin: 'null' },
     { 'sec-fetch-site': 'cross-site' },
   ] as Record<string, string>[]) {
-    assert.equal((await post('accounts.list', {}, extra)).status, 403);
+    assert.equal((await post('overview', {}, extra)).status, 403);
   }
   assert.equal((await fetch(base + '/api')).status, 404);
   assert.equal((await fetch(base + '/settings.json')).status, 404);
+  // No cache on the way mixes the files of two versions.
+  const shell = await (await fetch(base)).text();
+  const addresses = [...shell.matchAll(/(?:src|href)="(\/[^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    addresses,
+    ['/style.css', '/app.js'].map((name) => `/${pkg.version}${name}`),
+  );
+  for (const address of [...addresses, '/app.js', `/${pkg.version}/ui.js`]) {
+    const res = await fetch(base + address);
+    assert.deepEqual([res.status, res.headers.get('cache-control')], [200, 'no-store']);
+    await res.body?.cancel();
+  }
+  assert.equal((await fetch(base + '/0.0.0/app.js')).status, 404);
   assert.equal((await post('web.start')).status, 400);
   assert.equal((await post('attachments.download')).status, 400);
-  assert.equal((await post('accounts.list', { pad: 'a'.repeat(512 * 1024 + 1) })).status, 413);
-  assert.equal(JSON.stringify(await call('accounts.list')).includes(tmp), false);
+  assert.equal((await post('overview', { pad: 'a'.repeat(512 * 1024 + 1) })).status, 413);
+  assert.equal(JSON.stringify(await call('overview')).includes(tmp), false);
   const args = { account: 'studio', chat: 'room-3', message: 'm53', download: false };
   assert.equal((await post('media.ticket', { ...args, path: 'settings.json' })).status, 400);
   const link = base + (await call('media.ticket', args)).path;
@@ -169,7 +183,7 @@ test('the page names a folder only when somebody has to bring it back', async (t
   const { root } = store.account('studio');
   fs.renameSync(root, root + '-away');
   sessions.tick();
-  const studio = async () => (await call('accounts.list')).find((a: { id: string }) => a.id === 'studio');
+  const studio = async () => (await call('overview')).accounts.find((a: { id: string }) => a.id === 'studio');
   let shown = await studio();
   while (shown.status !== 'folder missing') {
     await wait(10);
@@ -180,7 +194,70 @@ test('the page names a folder only when somebody has to bring it back', async (t
   fs.renameSync(root + '-away', root);
   sessions.tick();
   await sessions.connect(store.account('studio'));
-  assert.equal(JSON.stringify(await call('accounts.list')).includes(tmp), false);
+  assert.equal(JSON.stringify(await call('overview')).includes(tmp), false);
+});
+test('the page asks for a stretch of a conversation, and for the rest only when something changed', async (t) => {
+  const { start, hooks } = await fixture(t);
+  const { call, post } = await panel(await start());
+  const room = { account: 'studio', chat: 'room-3' };
+  const page = async (at: object = {}) => {
+    const { rows, ...more } = await call('messages.page', { ...room, ...at });
+    return { ids: rows.map((r: { id: string }) => r.id), rows, ...more };
+  };
+  const names = (from: number, to: number) =>
+    Array.from({ length: from - to + 1 }, (_, i) => 'm' + (from - i));
+  const latest = await page();
+  assert.deepEqual([latest.ids, latest.older, latest.newer], [names(54, 5), true, false]);
+  const oldest = await page({ older: 'm5' });
+  assert.deepEqual([oldest.ids, oldest.older, oldest.newer], [names(4, 0), false, true]);
+  assert.deepEqual((await page({ newer: 'm52' })).ids, ['m54', 'm53']);
+  const middle = await page({ around: 'm27' });
+  assert.deepEqual([middle.ids, middle.older, middle.newer], [names(52, 2), true, true]);
+  const { change } = await call('overview');
+  assert.equal((await call('overview')).change, change);
+  await hooks.studio!.receive({
+    chat: { id: 'room-3', name: 'Maya Chen' },
+    id: 'answer',
+    at: Date.now(),
+    text: 'Later',
+    from: 'Maya',
+    mine: false,
+    replyTo: 'm53',
+  });
+  assert.notEqual((await call('overview')).change, change);
+  // What is on the screen, and what arrived after it.
+  const { at } = middle.rows.at(-1);
+  const fresh = await page({ since: at });
+  assert.deepEqual(fresh.ids, ['answer', ...names(54, 2)]);
+  assert.equal(fresh.rows[0].quote.file.name, 'preview.png');
+  assert.deepEqual((await page({ since: at, until: middle.rows[0].at })).ids, middle.ids);
+  assert.equal((await post('messages.page', { ...room, around: 'nothing' })).status, 400);
+  // What the page already shows does not come again.
+  const { mark } = await page();
+  assert.deepEqual(await call('messages.page', { ...room, known: mark }), { mark });
+  hooks.studio!.edit('room-3', 'answer', 'Much later', Date.now());
+  const edited = await page({ known: mark });
+  assert.equal(edited.rows[0].text, 'Much later');
+  assert.notEqual(edited.mark, mark);
+  hooks.studio!.edit('room-3', 'answer', 'Later', Date.now());
+  // The name of a chat that is chosen somewhere, also when it is gone.
+  assert.deepEqual(await call('chats.names', { account: 'studio', chats: ['room-3', 'left'] }), [
+    { id: 'room-3', label: 'Maya Chen', gone: false },
+    { id: 'left', label: 'left', gone: true },
+  ]);
+  const nobody = await call('messages.page', { account: 'studio', chat: 'new-contact' });
+  assert.deepEqual([nobody.rows, nobody.older, nobody.newer], [[], false, false]);
+  // The list: last message, how many are new, and names in a search.
+  const { rows } = await call('chats.browse', { account: 'studio' });
+  assert.deepEqual(rows[0].preview, { text: 'Later', mine: false, from: 'Maya', deleted: false });
+  const since = { 'room-3': latest.rows[3].at, 'room-1': Date.now() };
+  assert.deepEqual(await call('chats.news', { account: 'studio', since }), { 'room-3': 3, 'room-1': 0 });
+  const found = async (text: string) =>
+    (await call('messages.search', { account: 'studio', text })).map((m: any) => [m.in.label, m.id]);
+  assert.deepEqual(await found('PRÉVIEW.png'), [['Maya Chen', 'm53']]);
+  hooks.studio!.edit('room-2', 'm0', 'Ação às três', Date.now());
+  assert.deepEqual(await found('acao AS tres'), [['Sam Rivera', 'm0']]);
+  assert.deepEqual(await found('needle sam'), []);
 });
 test('a new pairing replaces the earlier one and stale or reused challenges are rejected', async (t) => {
   const { start } = await fixture(t);

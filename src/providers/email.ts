@@ -13,6 +13,7 @@ import {
   clean,
   dayMs,
   LoginRequired,
+  Gone,
   PublicError,
   wait,
   type Chat,
@@ -408,13 +409,13 @@ export class Email implements Client {
   }
   async download(m: Message) {
     const [mailbox, uid] = m.id.split('.');
-    check(m.pointer && String(this.mailbox.uidValidity) === mailbox, 'Attachment unavailable.');
+    if (!m.pointer || String(this.mailbox.uidValidity) !== mailbox) throw new Gone('Attachment unavailable.');
     const [part, body] = m.pointer.split(' ').reverse();
     const { meta, content } = await this.imap.download(uid, part === whole ? undefined : part, {
       uid: true,
       decodeText: false,
     });
-    check(content, 'Attachment unavailable.');
+    if (!content) throw new Gone('Attachment unavailable.');
     return body ? utf8(content, meta.charset, m.media?.mime === 'text/html') : content;
   }
   async resolve(): Promise<Chat> {

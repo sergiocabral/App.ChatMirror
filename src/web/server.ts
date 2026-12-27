@@ -4,16 +4,33 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { atomic, home, free, hash } from '../core/disk.ts';
-import { check, PublicError, safeError, Uncertain } from '../core/model.ts';
+import { check, PublicError, safeError, Uncertain, type Account, type Message } from '../core/model.ts';
 import { access, profiles, dropProfile, setProfile, rights } from '../core/access.ts';
 import type { Api } from '../interfaces/api.ts';
 import { canonical } from '../modules/addresses.ts';
+import { entries, news, preview, type Entry } from '../modules/browse.ts';
 import pkg from '../../package.json' with { type: 'json' };
 import { Pairings } from './pairing.ts';
 import { Media } from './media.ts';
 
+// The page knows an account by this key, because its name may change and even go to another account.
+const keyOf = ({ id, provider, identity }: Account) => (identity ? hash(provider + identity) : id);
 const port = z.number().int().min(1024).max(65535);
 const request = z.strictObject({ op: z.string(), args: z.record(z.string(), z.unknown()) });
+const id = z.string().min(1).max(256);
+const time = z.number().int().min(0);
+const stretch = z.strictObject({
+  account: id,
+  chat: id,
+  older: id.optional(),
+  newer: id.optional(),
+  around: id.optional(),
+  since: time.optional(),
+  until: time.optional(),
+  known: z.string().max(64).optional(),
+});
+const list = z.strictObject({ account: id, chats: z.array(id).max(10000) });
+const visits = z.strictObject({ account: id, since: z.record(id, time) });
 const profile = z.strictObject({
   name: z.string(),
   revision: z.string(),
@@ -23,25 +40,25 @@ const profile = z.strictObject({
 });
 // New RPC operations stay private until deliberately exposed here.
 const allowed = new Set([
-  'accounts.list',
   'accounts.add',
   'accounts.configure',
   'accounts.rename',
   'accounts.remove',
   'chats.browse',
-  'messages.list',
   'messages.search',
   'messages.send',
   'messages.reply',
   'messages.status',
   'messages.delete',
   'attachments.upload',
+  'attachments.retry',
   'sync.pause',
   'sync.resume',
   'sync.history',
   'cleanup.preview',
   'cleanup.confirm',
 ]);
+// These also answer under the version, so that no cache on the way mixes the files of two versions.
 const files = new Map([
   ['/', 'text/html'],
   ['/style.css', 'text/css'],
@@ -49,8 +66,13 @@ const files = new Map([
   ['/ui.js', 'text/javascript'],
   ['/admin.js', 'text/javascript'],
   ['/chat.js', 'text/javascript'],
+  ['/accounts.js', 'text/javascript'],
+  ['/feed.js', 'text/javascript'],
   ['/outbox.js', 'text/javascript'],
+  ['/profiles.js', 'text/javascript'],
+  ['/visits.js', 'text/javascript'],
 ]);
+const versioned = '/' + pkg.version + '/';
 
 function send(res: http.ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -62,6 +84,7 @@ class Panel {
   stopped = false;
   // An open page takes the token of a restarted service, unless the version changed.
   token = pkg.version + ' ' + randomUUID();
+  born = Date.now();
   pairing = new Pairings();
   media = new Media();
   constructor(api: Api) {
@@ -74,16 +97,22 @@ class Panel {
       !sessions.closing && !sessions.maintenance && !store.one('SELECT id FROM maintenance'),
       'Service unavailable during maintenance.',
     );
+    const named = (key: unknown) => store.accounts().find((a) => keyOf(a) === key)?.id ?? String(key);
+    if ('account' in args) args = { ...args, account: named(args.account) };
     // WhatsApp may tell the current address of a conversation while it is open.
     if (typeof args.account === 'string' && typeof args.chat === 'string')
       args = { ...args, chat: canonical(store, store.account(args.account), args.chat) };
     if (allowed.has(op)) {
       const result = await this.api.call('owner', op, args);
-      // Paths stay out of the page, except the one that a person has to bring back.
-      if (op === 'accounts.list')
-        return (result as { root: string; status: string }[]).map(({ root, ...item }) =>
-          item.status === 'folder missing' ? { ...item, folder: root } : item,
-        );
+      if (op === 'chats.browse') {
+        const { total, rows } = result as { total: number; rows: Entry[] };
+        const a = store.account(String(args.account));
+        return { total, rows: rows.map((row) => ({ ...row, preview: preview(store, a, row.id) })) };
+      }
+      if (op === 'messages.search') {
+        const names = new Map(entries(store, String(args.account)).map(({ entry }) => [entry.id, entry]));
+        return (result as Message[]).map((m) => ({ ...m, in: names.get(m.chat.id) }));
+      }
       if (op === 'accounts.rename') {
         const { root, oldRoot, ...preview } = result as Record<string, unknown>;
         return preview;
@@ -91,13 +120,36 @@ class Panel {
       return result;
     }
     switch (op) {
-      case 'messages.position': {
-        const { account, chat, message } = z
-          .strictObject({ account: z.string(), chat: z.string(), message: z.string() })
-          .parse(args);
-        const a = store.account(account);
-        sessions.m.message(a, chat, message);
-        return sessions.m.position(a, chat, message);
+      case 'overview':
+        return {
+          accounts: (
+            (await this.api.call('owner', 'accounts.list', {})) as {
+              id: string;
+              root: string;
+              status: string;
+            }[]
+          ).map(({ root, ...item }) => ({
+            ...item,
+            key: keyOf(store.account(item.id)),
+            // Paths stay out of the page, except the one that a person has to bring back.
+            ...(item.status === 'folder missing' && { folder: root }),
+          })),
+          // While it stays the same, nothing else on the page needs to be asked again.
+          change: this.born + ' ' + store.one<{ change: number }>('SELECT total_changes() AS change')!.change,
+        };
+      case 'chats.news': {
+        const { account, since } = visits.parse(args);
+        return news(store, store.account(account).id, since);
+      }
+      // The name of each of these chats, also of those that are no longer here.
+      case 'chats.names': {
+        const { account, chats } = list.parse(args);
+        const names = new Map(entries(store, account, chats).map(({ entry }) => [entry.id, entry.label]));
+        return chats.map((chat) => ({ id: chat, label: names.get(chat) ?? chat, gone: !names.has(chat) }));
+      }
+      case 'messages.page': {
+        const { account, chat, ...at } = stretch.parse(args);
+        return this.api.messenger.page(store.account(account), chat, at);
       }
       case 'recipient.find': {
         const { account, target } = z.strictObject({ account: z.string(), target: z.string() }).parse(args);
@@ -125,6 +177,8 @@ class Panel {
       case 'profiles.save':
       case 'profiles.drop': {
         const { name, revision, ...data } = profile.parse(args);
+        data.accounts = data.accounts.map(named);
+        data.chats = Object.fromEntries(Object.entries(data.chats).map(([a, chats]) => [named(a), chats]));
         const existing = profiles().includes(name);
         check(
           (existing ? hash(JSON.stringify(access(name))) : '') === revision,
@@ -135,14 +189,12 @@ class Panel {
           dropProfile(name);
         } else {
           const ids = store.accounts().map((a) => a.id);
-          check(
-            data.accounts.every((a) => a === '*' || ids.includes(a)),
-            'Review account aliases.',
+          const gone = [...data.accounts, ...Object.keys(data.chats)].find(
+            (a) => a !== '*' && !ids.includes(a),
           );
+          check(!gone, 'There is no account ' + gone + '. Leave it out of this profile.');
           check(
-            Object.keys(data.chats).every(
-              (a) => ids.includes(a) && (data.accounts.includes('*') || data.accounts.includes(a)),
-            ),
+            data.accounts.includes('*') || Object.keys(data.chats).every((a) => data.accounts.includes(a)),
             'Review chat restrictions.',
           );
           setProfile(name, data);
@@ -175,13 +227,14 @@ class Panel {
     )
       return send(res, 403, { error: 'Use the local address.' });
     try {
-      if (req.method === 'GET' && files.has(url)) {
-        const body = fs.readFileSync(
-          path.join(import.meta.dirname, 'public', url === '/' ? 'index.html' : url.slice(1)),
-          'utf8',
+      const file = url.startsWith(versioned) ? url.slice(versioned.length - 1) : url;
+      if (req.method === 'GET' && files.has(file)) {
+        const name = file === '/' ? 'index.html' : file.slice(1);
+        const body = fs.readFileSync(path.join(import.meta.dirname, 'public', name), 'utf8');
+        res.setHeader('Content-Type', files.get(file) + '; charset=utf-8');
+        res.end(
+          file === '/' ? body.replace('WEB_TOKEN', this.token).replaceAll('="/', '="' + versioned) : body,
         );
-        res.setHeader('Content-Type', files.get(url) + '; charset=utf-8');
-        res.end(url === '/' ? body.replace('WEB_TOKEN', this.token) : body);
         return;
       }
       if (req.method === 'GET' && url.startsWith('/media/'))
