@@ -19,7 +19,9 @@ import {
   icon,
   when,
   confirmAction,
+  notify,
 } from './ui.js';
+import { cancel, discard, draft, follow, outgoing, place, retry, send as sendMessage } from './outbox.js';
 
 const stamp = (at) => new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 const day = (at) =>
@@ -35,8 +37,10 @@ function avatar(label, kind) {
   face.classList.add('tint' + (label.codePointAt(0) % 5 || 0));
   return face;
 }
+// A name cannot hide its ending by turning the direction of the text.
+const bare = (name) => name.replace(/\p{Bidi_Control}/gu, '');
 function media(account, m) {
-  const file = m.media;
+  const file = m.media && { ...m.media, name: bare(m.media.name) };
   if (!file) return null;
   if (!file.file) return muted(file.removed ? 'Attachment removed' : file.error || 'Attachment unavailable');
   const box = stack();
@@ -129,28 +133,6 @@ function messageNode(account, m, reply, jump, remove) {
   bubble.append(foot);
   return bubble;
 }
-async function uploadFile(account, file) {
-  if (!file.size || file.size > 2 * 1024 ** 3) throw Error('Choose a nonempty file of at most 2 GiB.');
-  let upload,
-    offset = 0;
-  while (offset < file.size) {
-    const buf = new Uint8Array(await file.slice(offset, offset + 192 * 1024).arrayBuffer());
-    let raw = '';
-    for (let i = 0; i < buf.length; i += 8192) raw += String.fromCharCode(...buf.subarray(i, i + 8192));
-    const r = await call('attachments.upload', {
-      account,
-      name: file.name,
-      size: file.size,
-      offset,
-      upload,
-      data: btoa(raw),
-    });
-    upload = r.upload;
-    offset = r.offset;
-  }
-  return upload;
-}
-
 export function conversation({ account, accounts, main, open, home, manage }) {
   const id = account.id,
     receiveOnly = account.provider === 'email';
@@ -161,28 +143,20 @@ export function conversation({ account, accounts, main, open, home, manage }) {
     searchId = 0,
     offset = 0,
     replyTo,
-    working = false,
+    attachment,
     filter = 'recent',
     limit = 30;
   let messages = [],
     lastList = '',
     lastPage = '',
     timer,
-    unresolved,
-    pendingChat,
     hasOlder;
   const selector = select(
     accounts.map((a) => a.id),
     id,
   );
   selector.setAttribute('aria-label', 'Account');
-  selector.onchange = () => {
-    if (working) {
-      selector.value = id;
-      return;
-    }
-    open(selector.value);
-  };
+  selector.onchange = () => open(selector.value);
   const names = receiveOnly ? 'Search name or address' : 'Search name or phone';
   const search = input('search', names);
   search.setAttribute('aria-label', 'Search');
@@ -223,6 +197,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
       'text',
       account.provider === 'whatsapp' ? '+country and number' : '+number or @username',
     );
+    let open = true;
     modal(
       'New message',
       stack(
@@ -230,15 +205,22 @@ export function conversation({ account, accounts, main, open, home, manage }) {
         el('label', 'field', 'Recipient', target),
         button(
           'Continue',
-          () => {
-            const value = target.value.trim();
-            if (!value) throw Error('Enter a recipient.');
+          async () => {
+            if (!target.value.trim()) throw Error('Enter a recipient.');
+            const found = await call('recipient.find', { account: id, target: target.value }).catch((e) => {
+              if (open) throw e;
+            });
+            // The person gave up meanwhile, and may be doing something else.
+            if (!open) return;
             closeDialog();
-            return choose({ target: value, label: value, kind: 'Direct' });
+            await choose(found);
           },
           'primary',
         ),
       ),
+      () => {
+        open = false;
+      },
     );
   }
   side.append(
@@ -271,12 +253,15 @@ export function conversation({ account, accounts, main, open, home, manage }) {
   const file = input('file');
   file.hidden = true;
   const context = el('div', 'context'),
-    receipt = el('div', 'receipt');
+    notice = el('p', 'receipt'),
+    // Messages of this conversation that did not leave yet.
+    queue = el('div', 'queue');
+  notice.setAttribute('role', 'status');
   const send = tool('Send', 'send', submit, 'primary');
-  // Delivery controls its own disabled state while a receipt is outstanding.
-  send.onclick = submit;
+  // Only the connection disables it.
+  send.onclick = () => submit().catch((e) => toast(e.message, true));
   const attach = tool('Attach file', 'attach', () => file.click());
-  const form = el('div', 'composer', receipt, context, row(attach, file, text, send));
+  const form = el('div', 'composer', notice, context, row(attach, file, text, send));
   const feed = el('div', 'feed');
   const pill = button(
     'New messages ↓',
@@ -294,13 +279,15 @@ export function conversation({ account, accounts, main, open, home, manage }) {
   function controls() {
     const offline = current.status !== 'connected';
     statusArea.replaceChildren(status(current));
-    text.disabled = offline || working || !!unresolved;
-    text.placeholder = offline ? 'Connect this account to send messages' : 'Write a message…';
-    send.disabled = offline || working || !!unresolved;
-    attach.disabled = file.disabled = offline || working || !!unresolved;
-    selector.disabled = working;
+    // Writing never stops because the connection dropped for a moment.
+    send.disabled = offline;
+    notice.className = 'receipt';
+    notice.textContent = offline ? 'Not connected. You can write now and send later.' : '';
   }
+  const save = () => chat && draft.save(id, chat, { text: text.value, reply: replyTo, file: attachment });
+  text.oninput = save;
   function drawContext() {
+    save();
     context.replaceChildren();
     if (replyTo)
       context.append(
@@ -309,190 +296,191 @@ export function conversation({ account, accounts, main, open, home, manage }) {
           el('span', 'clip', replyTo.from + ' · ' + (replyTo.text || 'Attachment')),
           space(),
           tool('Cancel reply', 'close', () => {
-            replyTo = null;
+            replyTo = undefined;
             drawContext();
           }),
         ),
       );
-    if (file.files[0])
+    if (attachment)
       context.append(
         row(
           icon('file'),
-          el('span', 'clip', file.files[0].name),
+          el('span', 'clip', attachment.name),
+          muted(bytes(attachment.size)),
           space(),
           tool('Remove attachment', 'close', () => {
-            file.value = '';
+            attachment = undefined;
             drawContext();
           }),
         ),
       );
   }
-  file.onchange = drawContext;
+  function compose(value) {
+    text.value = value.text;
+    replyTo = value.reply;
+    attachment = value.file;
+    drawContext();
+  }
+  file.onchange = () => {
+    const [chosen] = file.files;
+    file.value = '';
+    if (!chosen) return;
+    if (!chosen.size || chosen.size > 2 * 1024 ** 3) {
+      toast('Choose a nonempty file of at most 2 GiB.', true);
+      return;
+    }
+    attachment = chosen;
+    drawContext();
+  };
   text.onkeydown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       if (!send.disabled) send.click();
     }
   };
-  function showReceipt(message, failed = false) {
-    receipt.className = 'receipt' + (failed ? ' error' : '');
-    receipt.replaceChildren(message);
-    if (unresolved)
-      receipt.append(
-        button('Check status', verify, 'text-btn'),
-        button(
-          'Dismiss',
-          () =>
-            confirmAction(
-              'Clear this warning?',
-              hint('The previous message may have been sent. Check the provider before sending it again.'),
-              'Dismiss',
-              () => {
-                closeDialog();
-                clearRequest();
-                receipt.replaceChildren();
-              },
-            ),
-          'text-btn',
-        ),
-      );
+  const states = {
+    queued: () => 'Waiting for the message before',
+    uploading: (e) => 'Uploading · ' + Math.floor(e.progress * 100) + '%',
+    sending: () => 'Sending…',
+    offline: (e) =>
+      e.canceled ? 'Canceled. Checking whether it already left…' : 'Waiting for the connection…',
+    failed: (e) => 'Not sent. ' + e.error,
+    unsure: () => 'Not confirmed. It may have been sent. Check on your phone before sending it again.',
+  };
+  function queueNode(e) {
+    const words = el('span', 'state'),
+      bar = el('progress'),
+      foot = row(words, space());
+    words.setAttribute('role', 'status');
+    foot.classList.add('bubble-foot');
+    const act = (label, fn) => foot.append(button(label, fn, 'text-btn'));
+    if (e.state === 'unsure') act('Dismiss', () => discard(e));
+    else if (e.state === 'failed') {
+      act('Discard', () => discard(e));
+      act('Edit', () => {
+        if (attachment && e.file) throw Error('Send or remove the file you chose first.');
+        discard(e);
+        compose({
+          text: [e.text, text.value].filter(Boolean).join('\n'),
+          reply: replyTo ?? e.reply,
+          file: attachment ?? e.file,
+        });
+        text.focus();
+      });
+      act('Try again', () => retry(e));
+    } else if (e.state !== 'sending' && !e.canceled) act('Cancel', () => cancel(e));
+    const node = el(
+      'article',
+      'bubble mine ' + (['failed', 'unsure'].includes(e.state) ? 'stuck' : 'leaving'),
+      e.text ? el('p', 'copy', e.text) : !e.file && muted('A message sent before this page was reloaded'),
+      e.file && row(icon('file'), el('span', 'filename', e.file.name), muted(bytes(e.file.size))),
+      e.state === 'uploading' && bar,
+      foot,
+    );
+    const update = () => {
+      words.textContent = states[e.state](e);
+      bar.value = e.progress;
+    };
+    return { node, update, looks: looks(e) };
   }
-  const pendingKey = 'pending:' + id;
-  function clearRequest() {
-    if (sessionStorage.getItem(pendingKey) === unresolved) sessionStorage.removeItem(pendingKey);
-    unresolved = pendingChat = undefined;
-    controls();
+  const looks = (e) => e.state + !!e.canceled;
+  let drawn = new Map();
+  function drawQueue() {
+    const stay = nearEnd(),
+      next = new Map();
+    for (const e of chat ? outgoing(id, place(chat)) : []) {
+      const known = drawn.get(e);
+      next.set(e, known?.looks === looks(e) ? known : queueNode(e));
+      next.get(e).update();
+    }
+    const nodes = [...next.values()].map((x) => x.node);
+    // Progress alone keeps the buttons in place.
+    if (nodes.length !== queue.children.length || nodes.some((n, i) => n !== queue.children[i]))
+      queue.replaceChildren(...nodes);
+    drawn = next;
+    queue.hidden = !!offset;
+    if (stay) feed.scrollTop = feed.scrollHeight;
   }
-  async function verify() {
-    const key = unresolved;
-    if (!key) return;
+  async function onSend({ detail: e }) {
+    if (e.account !== id) return;
     try {
-      const r = await call('messages.status', { account: id, key });
-      if (key !== unresolved || dead) return;
-      if (r.status === 'accepted') {
-        await accepted(r);
-        return;
+      if (e.state === 'sent' && chat && place(chat) === e.place) {
+        if (e.result.archived === false) notify('Sent. This conversation does not keep a copy here.');
+        // Whoever reads something older stays there.
+        if (!offset) await loadPage();
       }
-    } catch {
-      /* A lost response is not a reason to send again. */
-    }
-    if (!dead && key === unresolved) showReceipt('Send uncertain. Check the provider before retrying.', true);
-  }
-  async function accepted(result) {
-    const here = pendingChat === chat;
-    clearRequest();
-    if (dead) return;
-    if (!here) {
-      showReceipt('Earlier send accepted by provider.');
-      await loadList();
-      return;
-    }
-    text.value = '';
-    replyTo = null;
-    file.value = '';
-    drawContext();
-    if (chat?.target || !chat || chat.id !== result.chat)
-      await choose({ id: result.chat, label: chat?.label || result.chat, kind: 'Direct' }, undefined, true);
-    else {
-      offset = 0;
-      await loadPage(true);
-    }
-    showReceipt('Accepted by provider · ' + stamp(result.at || Date.now()));
-    await loadList();
-  }
-  async function deliver() {
-    if (working || unresolved || dead || !chat || sessionStorage.getItem(pendingKey)) return;
-    const target = chat,
-      attachment = file.files[0],
-      body = text.value,
-      answer = replyTo;
-    working = true;
-    controls();
-    try {
-      if (attachment) showReceipt('Uploading ' + attachment.name + '…');
-      const upload = attachment ? await uploadFile(id, attachment) : undefined;
-      if (dead || chat !== target) return;
-      const args = {
-        account: id,
-        chat: target.id,
-        target: target.target,
-        message: answer?.id,
-        text: body,
-        upload,
-        key: crypto.randomUUID(),
-      };
-      if (!answer) delete args.message;
-      sessionStorage.setItem(pendingKey, args.key);
-      unresolved = args.key;
-      pendingChat = target;
-      receipt.replaceChildren('Sending…');
-      let result;
-      try {
-        result = await call(answer ? 'messages.reply' : 'messages.send', args);
-      } catch (e) {
-        if (e.rejected && !e.message.includes('uncertain')) {
-          clearRequest();
-          showReceipt(e.message, true);
-          return;
-        }
-        await verify();
-        return;
-      }
-      if (result.status !== 'accepted') {
-        showReceipt('Send uncertain. Check before retrying.', true);
-        return;
-      }
-      await accepted(result);
-    } catch (e) {
-      showReceipt(e.message, true);
-    } finally {
-      working = false;
-      controls();
-      if (!dead) text.focus();
+      drawQueue();
+      if (['sent', 'failed', 'gone'].includes(e.state)) await loadList();
+    } catch (error) {
+      notify(error.message, true);
     }
   }
+  const outbox = (event) => void onSend(event);
+  document.addEventListener('outbox', outbox);
+  const moved = ({ detail: { account, from, to } }) => {
+    if (account === id && chat && place(chat) === from)
+      chat = { ...chat, id: to, target: undefined, last: Date.now() };
+  };
+  document.addEventListener('moved', moved);
   async function submit() {
-    if (!chat || working || unresolved || dead || current.status !== 'connected') return;
-    if (!text.value.trim() && !file.files.length) {
+    if (!chat || dead || send.disabled) return;
+    if (!text.value.trim() && !attachment) {
       text.focus();
       return;
     }
-    if (chat.target || !messages.length) {
-      confirmAction(
-        'Send to a new recipient?',
-        stack(
-          muted('From ' + id),
-          el('strong', '', chat.label),
-          muted(chat.id || chat.target),
-          el('p', 'copy', text.value),
-          muted(file.files[0]?.name || ''),
-        ),
-        'Send message',
-        async () => {
-          closeDialog();
-          await deliver();
-        },
-        false,
-      );
-    } else await deliver();
+    const message = {
+      account: id,
+      chat: chat.id,
+      target: chat.target,
+      place: place(chat),
+      label: chat.label,
+      text: text.value,
+      file: attachment,
+      reply: replyTo,
+    };
+    const go = async () => {
+      compose({ text: '' });
+      sendMessage(message);
+      if (offset) {
+        offset = 0;
+        await loadPage(true);
+      }
+      feed.scrollTop = feed.scrollHeight;
+      text.focus();
+    };
+    // The messages may still be loading.
+    if (chat.last || messages.length || queue.children.length) return go();
+    confirmAction(
+      'Send to a new recipient?',
+      stack(
+        muted('From ' + id),
+        el('strong', '', chat.label),
+        muted(place(chat)),
+        el('p', 'copy', text.value),
+        muted(attachment?.name || ''),
+      ),
+      'Send message',
+      async () => {
+        closeDialog();
+        await go();
+      },
+      false,
+    );
   }
-  async function choose(item, focus, afterSend = false) {
-    if (dead || (working && !afterSend)) return;
+  async function choose(item, focus) {
+    if (dead) return;
     chat = item;
     version++;
     offset = 0;
     messages = [];
     lastPage = '';
     lastList = '';
-    text.value = '';
-    replyTo = null;
-    file.value = '';
-    drawContext();
-    receipt.replaceChildren();
+    compose(draft.read(id, item));
+    drawQueue();
     feed.replaceChildren(empty('Loading messages…'));
     pill.hidden = true;
     main.classList.add('chosen');
-    const destination = item.id || item.target;
+    const destination = place(item);
     const details = button(
       '',
       () =>
@@ -510,9 +498,8 @@ export function conversation({ account, accounts, main, open, home, manage }) {
     head.classList.add('thread-head');
     right.replaceChildren(head, feed, pill, receiveOnly ? '' : form);
     controls();
-    if (unresolved) showReceipt('There is an unconfirmed send on this account.', true);
     if (item.target) {
-      feed.replaceChildren(empty('Review this recipient before sending.'));
+      feed.replaceChildren(empty('No messages yet. Check the recipient before sending.'), queue);
       text.focus();
       return;
     }
@@ -566,6 +553,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
       offset: offset + (older ? messages.length : 0),
     });
     if (dead || seq !== version) return;
+    if (page.length && page[0].chat.id !== chat.id) follow(id, { from: chat.id, to: page[0].chat.id });
     const signature = JSON.stringify(page);
     if (!reset && !older && signature === lastPage) return;
     const anchored = nearEnd(),
@@ -624,7 +612,8 @@ export function conversation({ account, accounts, main, open, home, manage }) {
           'more',
         ),
       );
-    feed.replaceChildren(fragment);
+    drawQueue();
+    feed.replaceChildren(fragment, queue);
     if (match) match.scrollIntoView({ block: 'center' });
     else if (older) feed.scrollTop = top + feed.scrollHeight - height;
     else if (anchored || reset) feed.scrollTop = feed.scrollHeight;
@@ -657,7 +646,12 @@ export function conversation({ account, accounts, main, open, home, manage }) {
       more = byText ? batch.length === size : batch.total > rows.length;
       if (!more) break;
     }
-    const fingerprint = JSON.stringify([filter, query, rows, chat?.id, more]);
+    const stuck = new Set(
+      rows
+        .map((r) => (byText ? r.chat.id : r.id))
+        .filter((key) => outgoing(id, key).some((e) => e.state === 'failed')),
+    );
+    const fingerprint = JSON.stringify([filter, query, rows, chat?.id, more, [...stuck]]);
     if (fingerprint === lastList) return;
     lastList = fingerprint;
     const top = reset ? 0 : list.scrollTop;
@@ -667,6 +661,7 @@ export function conversation({ account, accounts, main, open, home, manage }) {
             id: r.chat.id,
             label: r.chat.name || r.chat.phone || r.chat.id,
             kind: receiveOnly ? 'Email' : r.chat.kind?.includes('group') ? 'Group' : 'Direct',
+            last: r.at,
           }
         : r;
       const time = byText ? r.at : r.last;
@@ -681,7 +676,9 @@ export function conversation({ account, accounts, main, open, home, manage }) {
           'div',
           'identity',
           el('strong', 'clip', entry.label),
-          el('p', 'muted clip', byText ? r.text : entry.kind),
+          stuck.has(entry.id)
+            ? el('p', 'error clip', 'Not sent')
+            : el('p', 'muted clip', byText ? r.text : entry.kind),
         ),
         time
           ? el(
@@ -714,11 +711,13 @@ export function conversation({ account, accounts, main, open, home, manage }) {
     clearTimeout(timer);
     timer = setTimeout(() => loadList(true).catch((e) => toast(e.message, true)), 250);
   };
-  unresolved = sessionStorage.getItem(pendingKey);
   return {
     id,
+    shows: (e) => e.account === id && !!chat && place(chat) === e.place,
     destroy() {
       dead = true;
+      document.removeEventListener('outbox', outbox);
+      document.removeEventListener('moved', moved);
       clearTimeout(timer);
       version++;
       searchId++;
@@ -744,7 +743,6 @@ export function conversation({ account, accounts, main, open, home, manage }) {
         selector.value = id;
       }
       controls();
-      if (working) return;
       await loadList();
       if (!offset) await loadPage();
     },

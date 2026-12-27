@@ -4,9 +4,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { atomic, home, free, hash } from '../core/disk.ts';
-import { check, PublicError, safeError } from '../core/model.ts';
+import { check, PublicError, safeError, Uncertain } from '../core/model.ts';
 import { access, profiles, dropProfile, setProfile, rights } from '../core/access.ts';
 import type { Api } from '../interfaces/api.ts';
+import { canonical } from '../modules/addresses.ts';
+import pkg from '../../package.json' with { type: 'json' };
 import { Pairings } from './pairing.ts';
 import { Media } from './media.ts';
 
@@ -47,6 +49,7 @@ const files = new Map([
   ['/ui.js', 'text/javascript'],
   ['/admin.js', 'text/javascript'],
   ['/chat.js', 'text/javascript'],
+  ['/outbox.js', 'text/javascript'],
 ]);
 
 function send(res: http.ServerResponse, status: number, data: unknown) {
@@ -57,7 +60,8 @@ function send(res: http.ServerResponse, status: number, data: unknown) {
 class Panel {
   api: Api;
   stopped = false;
-  token = randomUUID();
+  // An open page takes the token of a restarted service, unless the version changed.
+  token = pkg.version + ' ' + randomUUID();
   pairing = new Pairings();
   media = new Media();
   constructor(api: Api) {
@@ -70,9 +74,16 @@ class Panel {
       !sessions.closing && !sessions.maintenance && !store.one('SELECT id FROM maintenance'),
       'Service unavailable during maintenance.',
     );
+    // WhatsApp may tell the current address of a conversation while it is open.
+    if (typeof args.account === 'string' && typeof args.chat === 'string')
+      args = { ...args, chat: canonical(store, store.account(args.account), args.chat) };
     if (allowed.has(op)) {
       const result = await this.api.call('owner', op, args);
-      if (op === 'accounts.list') return (result as { root: string }[]).map(({ root, ...item }) => item);
+      // Paths stay out of the page, except the one that a person has to bring back.
+      if (op === 'accounts.list')
+        return (result as { root: string; status: string }[]).map(({ root, ...item }) =>
+          item.status === 'folder missing' ? { ...item, folder: root } : item,
+        );
       if (op === 'accounts.rename') {
         const { root, oldRoot, ...preview } = result as Record<string, unknown>;
         return preview;
@@ -85,16 +96,12 @@ class Panel {
           .strictObject({ account: z.string(), chat: z.string(), message: z.string() })
           .parse(args);
         const a = store.account(account);
-        const m = sessions.m.message(a, chat, message);
-        const index = store.one<{ position: number }>(
-          'SELECT count(*) AS position FROM messages WHERE account=? AND chat=? AND (at>? OR (at=? AND id<?))',
-          account,
-          chat,
-          m.at,
-          m.at,
-          message,
-        );
-        return index;
+        sessions.m.message(a, chat, message);
+        return sessions.m.position(a, chat, message);
+      }
+      case 'recipient.find': {
+        const { account, target } = z.strictObject({ account: z.string(), target: z.string() }).parse(args);
+        return this.api.messenger.find(store.account(account), target);
       }
       case 'web.status':
         return { ...this.api.web!.status(), reserve: store.settings.reserveBytes, free: free(home()) };
@@ -209,6 +216,7 @@ class Panel {
           error instanceof z.ZodError || error instanceof SyntaxError
             ? 'Check the supplied fields.'
             : safeError(error),
+        uncertain: error instanceof Uncertain || undefined,
       });
     }
   }

@@ -133,8 +133,8 @@ export class Cleanup {
         );
       }
     });
-    this.m.flush(a, -1, true);
     this.m.manifest(a);
-    return { account: a.id, cleaned: true, ...counts };
+    // The choice is safe in the index. Rewriting thousands of pages may take a while.
+    return this.m.flushAll(a).then(() => ({ account: a.id, cleaned: true, ...counts }));
   }
 }

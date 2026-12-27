@@ -119,7 +119,7 @@ test('terminal lists conversations and shows messages with sanitized names and I
   store.run("UPDATE accounts SET identity='demo' WHERE id='demo'");
   const m = new Mirror(store);
   const account = store.account(a.id);
-  m.verify(account);
+  m.verify(account, true);
   m.ingest(account, {
     id: '42',
     chat: { id: '456', name: 'Example' },
@@ -277,4 +277,65 @@ test('the menu warns before interrupting history and defaults to cancel', (t) =>
   assert.match(output, /Rename account and restart synchronization\? \[y\/N\]/);
   assert.doesNotMatch(output, /Renamed demo → skip/);
   assert.match(output, /Renamed demo → done[\s\S]*Reconnection requested/);
+});
+
+test('the menu sends, checks a recipient before the text and tries the saved login first', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-compose-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const output = execFileSync(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import fs from 'node:fs';
+    import { menu } from './src/interfaces/menu.ts';
+    import { Api } from './src/interfaces/api.ts';
+    import { Sessions } from './src/core/sessions.ts';
+    import { Store } from './src/core/store.ts';
+    const store = new Store();
+    store.settings.mirror = process.env.HOME + '/mirror';
+    let hooks;
+    const sessions = new Sessions(store, async (a, dir, h) => {
+      hooks = h;
+      return {
+        start: async (pair) => {
+          console.log(pair ? 'New login.' : 'Saved login.');
+          fs.writeFileSync(dir + '/login', '');
+          h.ready('test');
+        },
+        history: async () => {},
+        close: async () => {},
+        resolve: async (target) => ({ id: target, name: 'Ana' }),
+        send: async (m) => ({ ...m, id: 's1', from: 'Me', mine: true, at: Date.now() }),
+      };
+    });
+    await sessions.connect(store.add('demo', 'whatsapp', undefined, 30, 1.5 * 1024 ** 2));
+    hooks.stopped(false);
+    await menu(new Api(sessions));
+    console.log('Quota ' + store.account('demo').quota);
+    await sessions.shutdown();
+    store.close();
+  `,
+    ],
+    {
+      env: { ...process.env, HOME: tmp, CHATMIRROR_HOME: path.join(tmp, 'state') },
+      input: [
+        ...['i', 'demo'],
+        ...['m', 'demo', 's', '', '12025550123'],
+        ...['m', 'demo', 's', '', '+1 (202) 555-0123', 'Hello', '', 'y'],
+        ...['c', 'demo', 's', '', ''],
+        'q\n',
+      ].join('\n'),
+      encoding: 'utf8',
+      timeout: 5000,
+    },
+  );
+  assert.match(output, /Saved login\.[\s\S]+Saved login\.\nConnected with the saved login/);
+  assert.doesNotMatch(output, /New login|Phone \(\+country code\)/);
+  assert.match(output, /Error: Enter \+country and number, or @username\.\n\nAccounts/);
+  assert.match(output, /"status": "accepted",\n\s+"chat": "\+12025550123"/);
+  assert.match(output, /Quota in MiB \(0 = unlimited\) \[1\.5\]/);
+  assert.match(output, /Quota 1572864\n/);
+  assert.equal(output.match(/Error:/g)?.length, 1);
 });

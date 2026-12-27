@@ -218,6 +218,7 @@ button.danger {
 .thread,
 .sidebar,
 .feed,
+.queue,
 .bubble,
 .composer,
 .chat-list,
@@ -840,7 +841,38 @@ dialog .stack {
   font-size: 0.81rem;
   color: var(--accent);
 }
+.queue {
+  gap: 8px;
+}
+.queue:empty {
+  display: none;
+}
+.leaving > .copy,
+.leaving > .row:not(.bubble-foot) {
+  opacity: 0.65;
+}
+.bubble.stuck {
+  border-color: var(--red);
+}
+.stuck .state {
+  color: var(--red);
+}
+.state {
+  font-size: 0.8rem;
+}
+.bubble-foot .text-btn {
+  flex: none;
+  font-size: 0.8rem;
+  padding: 4px 6px;
+  white-space: nowrap;
+}
+progress {
+  width: 100%;
+  height: 5px;
+  accent-color: var(--accent);
+}
 .bubble-foot {
+  flex-wrap: wrap;
   gap: 5px;
 }
 .bubble-foot .square,

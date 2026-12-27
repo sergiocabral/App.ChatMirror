@@ -19,7 +19,9 @@ import {
   hint,
   empty,
   modal,
+  notify,
 } from './ui.js';
+import './outbox.js';
 import { administration } from './admin.js';
 import { conversation } from './chat.js';
 
@@ -99,6 +101,7 @@ const card = (a) => {
     usage,
     history,
     a.issue && hint(a.issue),
+    a.folder && muted('Folder: ' + a.folder),
     space(),
     actions,
   );
@@ -176,6 +179,13 @@ function open(id) {
   });
   active.refresh().catch((e) => toast(e.message, true));
 }
+// Messages keep leaving after the person moves on to another screen.
+document.addEventListener('outbox', ({ detail: e }) => {
+  if (stopped || active?.shows(e)) return;
+  if (e.state === 'sent') notify('Sent to ' + e.label + '.');
+  if (e.state === 'failed') notify('Not sent to ' + e.label + '. ' + e.error, true);
+  if (e.state === 'unsure') notify('The message to ' + e.label + ' was not confirmed.', true);
+});
 $('home').onclick = $('brand').onclick = home;
 $('chats').onclick = () => {
   if (active || !accounts.length) return;
@@ -203,8 +213,8 @@ async function refresh(force = false) {
     if (stopped) return;
     $('connection').className = 'badge';
     $('connection').textContent = 'Offline';
-    $('notice').textContent = e.message.includes('Session changed')
-      ? 'Service restarted. Reload this page before continuing.'
+    $('notice').textContent = e.updated
+      ? e.message
       : 'Could not refresh. Check the SSH tunnel and service. Displayed data may be out of date.';
     $('notice').hidden = false;
     if (!last) main.replaceChildren(empty('Waiting for the local service…'));

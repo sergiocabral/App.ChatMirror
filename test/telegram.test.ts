@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { dayMs, LoginRequired } from '../src/core/model.ts';
+import { Api } from '../src/interfaces/api.ts';
+import { uploadFile } from '../src/interfaces/cli.ts';
+import type { Telegram } from '../src/providers/telegram.ts';
+import { telegram } from './telegram-server.ts';
+import { until } from './until.ts';
+
+const now = Date.now();
+const people = () =>
+  ['Sam', 'Ana', 'Bruno'].map((name, i) => ({
+    id: 77 + i,
+    name,
+    messages: [2, 1].map((n) => ({ id: 10 * i + n, at: now - (4 - n) * dayMs, text: `${name} ${n}` })),
+  }));
+
+test('the import waits as long as Telegram asks and goes on from the same place', async (t) => {
+  const { server, sessions, account, status, saved } = await telegram(t);
+  const { setTimeout: real } = globalThis;
+  // Long waits take a moment here.
+  t.mock.method(globalThis, 'setTimeout', (run: () => void, ms = 0, ...rest: []) =>
+    real(run, ms > 10000 ? ms / 200 : ms, ...rest),
+  );
+  server.people = people();
+  let waits = 1;
+  server.fail = (method, peer) =>
+    method === 'messages.getHistory' && peer === 78 && waits-- > 0
+      ? { code: 420, text: 'FLOOD_WAIT_25' }
+      : undefined;
+  await sessions.connect(account());
+  await until(() => saved().length === 6);
+  await until(() => !status().syncing);
+  assert.equal(status().issue, '');
+  // A new connection only reads what may have changed since.
+  server.calls = [];
+  server.people[1].messages.unshift({ id: 13, at: now, text: 'Ana 3' });
+  await sessions.stop(account(), false);
+  await sessions.connect(account());
+  await until(() => saved().length === 7);
+  await until(() => !status().syncing);
+  assert.deepEqual(
+    server.calls.filter((c) => c.startsWith('messages.getHistory')),
+    ['messages.getHistory 78'],
+  );
+});
+
+test('a login ended on the phone is noticed, and a lost connection is not taken for one', async (t) => {
+  const { tmp, server, sessions, account, status, saved } = await telegram(t);
+  server.people = people();
+  const [sam] = server.people;
+  await sessions.connect(account());
+  await until(() => saved().length === 6 && !status().syncing);
+  server.push(sam, 20, 'Before');
+  await until(() => saved().includes('Before'));
+  server.drop();
+  await until(() => status().status !== 'connected');
+  server.push(sam, 21, 'Meanwhile');
+  await until(() => saved().includes('Meanwhile'));
+  assert.equal(status().status, 'connected');
+  assert.equal(status().issue, '');
+  server.authorized = false;
+  server.drop();
+  await until(() => status().status === 'login required');
+  assert.ok(!sessions.retry.has('demo'));
+  // Nothing is erased before the person signs in again.
+  assert.ok(fs.existsSync(path.join(tmp, 'state/sessions/demo/telegram.session')));
+  await assert.rejects(sessions.connect(account()), LoginRequired);
+});
+
+test('a long interruption in a busy channel is read again', async (t) => {
+  const { server, sessions, account, status, saved } = await telegram(t);
+  const items = (count: number) =>
+    Array.from({ length: count }, (_, i) => ({
+      id: count - i,
+      at: now - i * 1000,
+      text: 'Item ' + (count - i),
+    }));
+  const channel = { id: 601, name: 'Neighbours', group: 'channel' as const, messages: items(1) };
+  server.people = [channel];
+  await sessions.connect(account());
+  await until(() => saved().length === 1 && !status().syncing);
+  const running = sessions.clients.get('demo')!;
+  assert.equal(running.again, Infinity);
+  channel.messages = items(150);
+  server.crowd(channel);
+  await until(() => running.again < Infinity, 'another look at the history');
+  running.again = 0;
+  sessions.tick();
+  await until(() => saved().length === 150);
+  assert.equal(status().issue, '');
+});
+
+test('protected content stays out, and only a new text counts as an edit', async (t) => {
+  const { server, sessions, account, status, store } = await telegram(t);
+  const item = (id: number, text: string, more = {}) => ({ id, at: now - 1000 + id, text, more });
+  const editDate = Math.floor(now / 1000);
+  const closed = {
+    id: 502,
+    name: 'Closed group',
+    group: 'chat' as const,
+    protected: true,
+    messages: [item(1, 'SECRET')],
+  };
+  server.people = [
+    closed,
+    { ...closed, id: 501, group: 'channel', messages: [item(2, 'SECRET')] },
+    {
+      id: 503,
+      name: 'Open group',
+      group: 'channel' as const,
+      messages: [
+        item(6, 'SECRET', { noforwards: true }),
+        item(5, 'Edited', { editDate }),
+        item(4, 'Only reacted to', { editDate, editHide: true }),
+      ],
+    },
+  ];
+  await sessions.connect(account());
+  await until(() => !status().syncing);
+  server.push(closed, 7, 'SECRET');
+  server.push({ id: 77, name: 'Sam', messages: [] }, 8, 'Hello');
+  const rows = () =>
+    store
+      .all<{ data: string }>('SELECT data FROM messages ORDER BY id')
+      .map((r) => JSON.parse(r.data))
+      .map((m) => [m.text, !!m.edited, m.versions.map((v: { text: string }) => v.text)]);
+  await until(() => rows().length === 3);
+  assert.deepEqual(rows(), [
+    ['Only reacted to', false, []],
+    ['Edited', true, []],
+    ['Hello', false, []],
+  ]);
+  // Telegram hides the mark of some edits. Their text counts.
+  const later = { editDate: editDate + 60, editHide: true };
+  server.change(server.people[2], item(4, 'Reacted to, then changed', later));
+  await until(() => rows()[0][0] !== 'Only reacted to');
+  assert.deepEqual(rows()[0], ['Reacted to, then changed', true, ['Only reacted to']]);
+});
+
+test('a message whose answer was lost counts as sent, and only once', async (t) => {
+  const { server, sessions, account, saved, status } = await telegram(t);
+  server.people = people();
+  await sessions.connect(account());
+  await until(() => saved().length === 6 && !status().syncing);
+  server.lose = true;
+  const api = new Api(sessions);
+  const message = { account: 'demo', chat: '77', text: 'Once', key: randomUUID() };
+  const { status: result } = (await api.call('owner', 'messages.send', message)) as { status: string };
+  assert.equal(result, 'accepted');
+  assert.deepEqual(server.sent, ['Once']);
+  await until(() => !status().syncing);
+  assert.equal(saved().filter((text) => text === 'Once').length, 1);
+});
+
+test('without a connection nothing hangs, and nothing leaves later by itself', async (t) => {
+  const { tmp, server, sessions, account, saved, status } = await telegram(t);
+  server.people = people();
+  await sessions.connect(account());
+  await until(() => saved().length === 6 && !status().syncing);
+  const api = new Api(sessions);
+  const call = (name: string, args: object) => api.call('owner', name, args as Record<string, unknown>);
+  const send = (args: object) => call('messages.send', { account: 'demo', key: randomUUID(), ...args });
+  const file = path.join(tmp, 'notes.txt');
+  fs.writeFileSync(file, 'Notes');
+  const attach = async () => ({ chat: '77', upload: await uploadFile(call as never, 'demo', file) });
+  const [early, late] = [await attach(), await attach()];
+  const cut = assert.rejects(send(early), /did not reach Telegram. Nothing was sent/);
+  const back = await server.away();
+  await until(() => status().status !== 'connected');
+  const nothing = /No connection to Telegram. Nothing was sent/;
+  await Promise.all([
+    cut,
+    assert.rejects(send(late), nothing),
+    assert.rejects(send({ chat: '77', text: 'Lost' }), nothing),
+    assert.rejects(send({ target: '@example', text: 'Lost' }), nothing),
+    assert.rejects(api.messenger.find(account(), '@example'), nothing),
+  ]);
+  // A short interruption only delays a message.
+  const waiting = send({ chat: '77', text: 'Found' }) as Promise<{ status: string }>;
+  await back();
+  assert.equal((await waiting).status, 'accepted');
+  // The network goes away between the file and its message.
+  const ready = await attach();
+  let again = async () => {};
+  (sessions.client(account()) as Telegram).tg.uploadFile = async () => {
+    again = await server.away();
+    await until(() => status().status !== 'connected');
+    return {} as never;
+  };
+  await assert.rejects(send({ ...ready, text: 'Look' }), nothing);
+  await again();
+  await until(() => status().status === 'connected');
+  await send({ chat: '77', text: 'After all' });
+  assert.deepEqual(server.sent, ['Found', 'After all']);
+  await server.away();
+  await until(() => status().status !== 'connected');
+  assert.equal((await sessions.remove(account(), false)).loggedOut, false);
+  assert.equal(status().status, 'offline');
+});
+
+test('an expired code ends the login with a reason', async (t) => {
+  const { app, server, sessions, account } = await telegram(t);
+  server.authorized = false;
+  server.fail = (method) =>
+    method === 'auth.signIn' ? { code: 400, text: 'PHONE_CODE_EXPIRED' } : undefined;
+  let asked = 0;
+  const ask = async () => String(11111 * ++asked);
+  await assert.rejects(
+    sessions.connect(account(), { ...app, phone: '+12025550100', ask, show: () => {} }),
+    /This login code expired/,
+  );
+  assert.equal(asked, 1);
+});
+
+test('signing in explains a wrong code and asks again', async (t) => {
+  const { app, server, sessions, account, status } = await telegram(t);
+  server.authorized = false;
+  const codes = ['11111', '22222'],
+    shown: string[] = [];
+  let wrong = true;
+  server.fail = (method) => {
+    if (method !== 'auth.signIn' || !wrong) return;
+    wrong = false;
+    return { code: 400, text: 'PHONE_CODE_INVALID' };
+  };
+  const ask = async (question: string) => {
+    shown.push(question);
+    return codes.shift()!;
+  };
+  await sessions.connect(account(), {
+    ...app,
+    phone: '+12025550100',
+    ask,
+    show: (text) => shown.push(text),
+  });
+  assert.equal(status().status, 'connected');
+  assert.deepEqual(shown, [
+    'Look in the Telegram app on your phone.',
+    'One-time login code sent by Telegram: ',
+    'Telegram did not accept this code. Try again.',
+    'One-time login code sent by Telegram: ',
+  ]);
+});
+
+test('a refused message tells why and one that deletes itself still counts as sent', async (t) => {
+  const { server, sessions, account, saved, status } = await telegram(t);
+  server.people = people();
+  await sessions.connect(account());
+  await until(() => saved().length === 6 && !status().syncing);
+  const api = new Api(sessions);
+  const send = (text: string, key: string = randomUUID()) =>
+    api.call('owner', 'messages.send', { account: 'demo', chat: '77', text, key }) as Promise<{
+      status: string;
+    }>;
+  server.fail = (method) =>
+    method === 'messages.sendMessage' ? { code: 400, text: 'USER_IS_BLOCKED' } : undefined;
+  const key = randomUUID();
+  await assert.rejects(send('Blocked', key), /This person blocked you/);
+  const receipt = await api.call('owner', 'messages.status', { account: 'demo', key });
+  assert.deepEqual(receipt, { status: 'refused', chat: '77', error: 'This person blocked you.' });
+  server.fail = () => undefined;
+  server.ttl = 86400;
+  assert.equal((await send('Gone tomorrow')).status, 'accepted');
+  server.ttl = undefined;
+  assert.equal((await send('Stays')).status, 'accepted');
+  assert.deepEqual(server.sent, ['Blocked', 'Gone tomorrow', 'Stays']);
+  assert.deepEqual(saved().slice(6), ['Stays']);
+});

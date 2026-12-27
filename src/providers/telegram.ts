@@ -1,29 +1,41 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   FileLocation,
   InputMedia,
   getMarkedPeerId,
   MessageReactions,
+  MtPeerNotFoundError,
+  networkMiddlewares,
   TelegramClient,
-  type tl,
+  tl,
   type PeersIndex,
   type Peer,
   type Message as TgMessage,
+  type SentCode,
+  type TelegramClientOptions,
 } from '@mtcute/node';
 import { atomic } from '../core/disk.ts';
 import {
   check,
   clean,
+  dayMs,
+  inTime,
+  Later,
+  LoginRequired,
+  Refused,
   type Reaction,
   type ReactionChange,
   PublicError,
   type Chat,
   type Client,
+  type FileInput,
   type Hooks,
   type Message,
   type Outgoing,
   type Pair,
+  type Sent,
 } from '../core/model.ts';
 
 function contact(p: Peer): Chat {
@@ -34,14 +46,14 @@ function contact(p: Peer): Chat {
     phone: p.type === 'user' ? p.phoneNumber || undefined : undefined,
   };
 }
-export function telegramMessage(m: TgMessage): Message | undefined {
+const temporary = (m: TgMessage) =>
+  !!m.ttlPeriod ||
+  m.isContentProtected ||
+  (m.chat.type === 'chat' && m.chat.hasContentProtection) ||
+  !!('media' in m.raw && m.raw.media && 'ttlSeconds' in m.raw.media && m.raw.media.ttlSeconds);
+export const telegramMessage = (m: TgMessage) => (temporary(m) ? undefined : describe(m));
+function describe(m: TgMessage): Message {
   const data = m.media;
-  if (
-    m.ttlPeriod ||
-    m.isContentProtected ||
-    ('media' in m.raw && m.raw.media && 'ttlSeconds' in m.raw.media && m.raw.media.ttlSeconds)
-  )
-    return;
   const photo = data?.type === 'photo';
   const attachment =
     data instanceof FileLocation
@@ -65,7 +77,9 @@ export function telegramMessage(m: TgMessage): Message | undefined {
     id: String(m.id),
     at: m.date.getTime(),
     text: m.text || (!attachment ? `[${data?.type || 'service message'}]` : ''),
-    edited: m.editDate?.getTime(),
+    // Telegram also dates changes that nobody sees as an edit, such as a reaction.
+    edited: m.hideEditMark ? undefined : m.editDate?.getTime(),
+    changed: m.editDate?.getTime(),
     media: attachment,
     replyTo: m.replyToMessage?.id ? String(m.replyToMessage.id) : undefined,
   };
@@ -125,26 +139,82 @@ export function telegramReactions(data: MessageReactions, me?: number): Reaction
   return { type: 'snapshot', observedAt: Date.now(), partial: data.raw.min || undefined, reactions };
 }
 
-export function telegramPrompts(pair?: Pair) {
+// Seconds that Telegram asks to wait.
+const delay = (e: tl.RpcError) => ('seconds' in e ? Number(e.seconds) : 0);
+const duration = (seconds: number) =>
+  seconds < 90
+    ? `${seconds} seconds`
+    : seconds < 5400
+      ? `${Math.ceil(seconds / 60)} minutes`
+      : `${Math.ceil(seconds / 3600)} hours`;
+const refusals: Record<string, string> = {
+  API_ID_INVALID: 'Telegram did not recognize this API ID and hash.',
+  PHONE_NUMBER_INVALID: 'Telegram did not recognize this phone number.',
+  PHONE_NUMBER_UNOCCUPIED: 'No Telegram account uses this phone number.',
+  PHONE_NUMBER_BANNED: 'Telegram blocked this phone number.',
+  USER_IS_BLOCKED: 'This person blocked you.',
+  YOU_BLOCKED_USER: 'You blocked this person.',
+  INPUT_USER_DEACTIVATED: 'This Telegram account was deleted.',
+  PEER_FLOOD: 'Telegram limited your messages to people outside your contacts.',
+  PRIVACY_PREMIUM_REQUIRED: 'This person only accepts messages from Telegram Premium.',
+  MESSAGE_TOO_LONG: 'The message is too long for Telegram.',
+  MEDIA_CAPTION_TOO_LONG: 'The text is too long for a message with a file.',
+};
+// The library sent the same message again, after a connection that was lost.
+const duplicate = 'RANDOM_ID_DUPLICATE';
+// Only what Telegram answered. A lost connection says nothing about the message or the login.
+export function telegramRefusal(e: unknown) {
+  if (!tl.RpcError.is(e) || ![400, 403, 406, 420].includes(e.code) || e.text === duplicate) return;
+  if (delay(e)) return `Telegram asks to wait ${duration(delay(e))} before trying again.`;
+  if (e.code === 403 && !refusals[e.text]) return 'Telegram does not let you write in this chat.';
+  return refusals[e.text] ?? `Telegram refused this request: ${e.text}.`;
+}
+// A wait asked during a download holds every other one too.
+function postpone(e: unknown): never {
+  throw tl.RpcError.is(e) && delay(e) ? new Later(delay(e) * 1000, true) : e;
+}
+const ended = (code: number, text: string) =>
+  (code === 401 && text !== 'SESSION_PASSWORD_NEEDED') || text === 'AUTH_KEY_DUPLICATED';
+
+export function telegramPrompts(pair?: Pair, expired = () => false) {
   const question = (text: string) => {
-    check(pair, 'Reconnect in the local menu.');
+    if (!pair) throw new LoginRequired();
     return pair.ask(text, true);
   };
   return {
     phone: () => pair?.phone || question('Phone number: '),
     code: () => question('One-time login code sent by Telegram: '),
     password: () => question('Two-step verification password set in Telegram (no authenticator code): '),
+    codeSentCallback: (sent: Pick<SentCode, 'type'>) => {
+      check(sent.type !== 'email_required', 'Telegram asks for a login email first. Add it on your phone.');
+      const place = sent.type === 'app' ? 'Look in the Telegram app on your phone.' : `Sent by ${sent.type}.`;
+      pair?.show(place.replaceAll('_', ' '));
+    },
+    invalidCodeCallback: (type: 'code' | 'password') => {
+      // The library would ask for the same code again.
+      check(!expired(), 'This login code expired. Connect again to receive a new one.');
+      pair?.show(`Telegram did not accept this ${type}. Try again.`);
+    },
   };
 }
 export class Telegram implements Client {
   dir: string;
   hooks: Hooks;
   tg!: TelegramClient;
+  // Where to connect, for a simulated server.
+  options: Partial<TelegramClientOptions> = {};
+  // Every wait counts in these. Tests make them shorter.
+  second = 1000;
   closed = false;
   me?: number;
   // A history page requested before a live update may arrive afterwards.
   liveDuringHistory?: Set<string>;
   abort = new AbortController();
+  timer?: NodeJS.Timeout;
+  private confirming = false;
+  private expired = false;
+  // Since when there is no connection.
+  private away?: number;
   constructor(dir: string, hooks: Hooks) {
     this.dir = dir;
     this.hooks = hooks;
@@ -174,32 +244,57 @@ export class Telegram implements Client {
         await this.hooks.receive(data, history);
         if (m.reactions) this.snapshot(m.reactions, history);
       }
+      return true;
     } catch (e) {
       if (e instanceof PublicError) throw e;
       this.hooks.gap('A Telegram message could not be imported.');
+      return false;
     }
   }
   async start(pair?: Pair) {
-    const api = path.join(this.dir, 'app.json');
-    if (pair) {
-      check(pair.apiId && pair.apiHash, 'Telegram API credentials are required.');
-      atomic(api, JSON.stringify({ apiId: pair.apiId, apiHash: pair.apiHash }));
-    }
-    const { apiId, apiHash } = JSON.parse(fs.readFileSync(api, 'utf8'));
+    const file = path.join(this.dir, 'app.json');
+    if (pair) check(pair.apiId && pair.apiHash, 'Telegram API credentials are required.');
+    else if (!fs.existsSync(file)) throw new LoginRequired();
+    const { apiId, apiHash }: Pair = pair ?? JSON.parse(fs.readFileSync(file, 'utf8'));
     const tg = (this.tg = new TelegramClient({
-      apiId,
-      apiHash,
+      apiId: apiId!,
+      apiHash: apiHash!,
       storage: path.join(this.dir, 'telegram.session'),
       logLevel: 0,
+      network: {
+        middlewares: [
+          async (call, next) => {
+            const answer = (await next(call)) as { _?: string };
+            // After a long interruption, Telegram leaves out part of what happened.
+            if (/ifferenceTooLong$/.test(answer?._ ?? '')) this.hooks.gap();
+            return answer;
+          },
+          networkMiddlewares.onRpcError((_, e) => {
+            this.expired = e.errorMessage === 'PHONE_CODE_EXPIRED';
+            if (ended(e.errorCode, e.errorMessage)) void this.confirm();
+          }),
+          ...networkMiddlewares.basic({ internalErrors: { exceptErrors: [duplicate] } }),
+        ],
+      },
+      ...this.options,
     }));
+    // The library recovers from most of these. Look at the history again to be sure.
     tg.onError.add(() => {
-      if (!this.closed) this.hooks.gap('Telegram connection or update error.');
+      if (!this.closed) this.hooks.gap();
     });
-    const me = await tg.start({
-      ...telegramPrompts(pair),
-      abortSignal: this.abort.signal,
-    });
+    let me;
+    try {
+      me = await tg.start({
+        ...telegramPrompts(pair, () => this.expired),
+        abortSignal: this.abort.signal,
+      });
+    } catch (e) {
+      if (!pair && tl.RpcError.is(e) && ended(e.code, e.text)) throw new LoginRequired();
+      const reason = pair && telegramRefusal(e);
+      throw reason ? new PublicError(reason) : e;
+    }
     if (this.closed) return;
+    if (pair) atomic(file, JSON.stringify({ apiId, apiHash }));
     this.me = me.id;
     this.hooks.ready(String(me.id));
     tg.onRawUpdate.add(({ update, peers }) => this.updateReactions(update, peers));
@@ -213,8 +308,26 @@ export class Telegram implements Client {
         this.hooks.deleted(m.channelId == null ? undefined : String(m.channelId), m.messageIds.map(String));
     });
     tg.onConnectionState.add((state) => {
-      if (!this.closed) this.hooks.status(String(state));
+      if (this.closed) return;
+      const online = state === 'connected' || state === 'updating';
+      this.away = online ? undefined : (this.away ?? Date.now());
+      this.hooks.status(state === 'updating' ? 'connected' : state === 'offline' ? 'retrying' : state);
+      if (state === 'connected') void this.confirm();
     });
+    this.timer = setInterval(() => void this.confirm(), 5 * 60000).unref();
+  }
+  // Nothing announces that the login was ended on the phone. The connection drops, and after the next one
+  // the library only stops receiving.
+  private async confirm() {
+    if (this.confirming || this.closed || !this.me) return;
+    this.confirming = true;
+    try {
+      await this.tg.call({ _: 'users.getUsers', id: [{ _: 'inputUserSelf' }] });
+    } catch (e) {
+      if (!this.closed && tl.RpcError.is(e) && ended(e.code, e.text)) this.hooks.stopped(true);
+    } finally {
+      this.confirming = false;
+    }
   }
   async history(since: number) {
     this.liveDuringHistory = new Set();
@@ -225,19 +338,42 @@ export class Telegram implements Client {
     }
   }
   private async importHistory(since: number) {
-    for await (const d of this.tg.iterDialogs({ archived: 'keep' })) {
-      if (this.closed) return;
-      try {
-        this.hooks.contacts([contact(d.peer)]);
-        if (d.lastMessage && d.lastMessage.date.getTime() < since) continue;
-        for await (const m of this.tg.iterHistory(d.peer.id, { chunkSize: 50 })) {
-          if (this.closed) return;
-          if (m.date.getTime() < since) break;
-          await this.accept(m, true);
+    // Wait as long as Telegram asks and go on from the same place.
+    const tg = this.tg.withParams({
+      floodSleepThreshold: dayMs,
+      maxRetryCount: 100,
+      abortSignal: this.abort.signal,
+    });
+    const done = new Set<number>();
+    // A conversation may change places while the list is read. Finish when a new list has nothing else.
+    for (;;) {
+      const list = [];
+      for await (const d of tg.iterDialogs({ archived: 'keep' })) if (!done.has(d.peer.id)) list.push(d);
+      if (this.closed || !list.length) return;
+      this.hooks.contacts(list.map((d) => contact(d.peer)));
+      for (const d of list) {
+        done.add(d.peer.id);
+        const id = String(d.peer.id),
+          started = Date.now(),
+          past = this.hooks.past(id);
+        // The last day comes again, with its edits and reactions.
+        const known = past && past.since <= since;
+        const from = known ? Math.max(since, past.until - dayMs) : since;
+        try {
+          let complete = true;
+          if (!d.lastMessage || d.lastMessage.date.getTime() >= from)
+            for await (const m of tg.iterHistory(d.peer.id, { chunkSize: 100 })) {
+              if (this.closed) return;
+              if (m.date.getTime() < from) break;
+              if (!(await this.accept(m, true))) complete = false;
+            }
+          if (complete) this.hooks.covered(id, known ? past.since : since, started);
+        } catch (e) {
+          if (this.closed || e instanceof PublicError) throw e;
+          // A chat that no longer accepts you has no history to give.
+          if (!telegramRefusal(e))
+            this.hooks.gap('History unavailable in one or more Telegram conversations.');
         }
-      } catch (e) {
-        if (e instanceof PublicError) throw e;
-        if (!this.closed) this.hooks.gap('History unavailable in one or more Telegram conversations.');
       }
     }
   }
@@ -246,42 +382,96 @@ export class Telegram implements Client {
       /^@[a-zA-Z0-9_]{4,32}$/.test(target) || /^\+[1-9]\d{6,14}$/.test(target),
       'Use @username or an international phone number.',
     );
-    const p = await this.tg.getPeer(
-      target.startsWith('+') ? await this.tg.resolvePhoneNumber(target) : target,
-    );
-    return contact(p);
+    await this.online();
+    const tg = this.tg.withParams({ abortSignal: this.limit() });
+    try {
+      const p = await tg.getPeer(target.startsWith('+') ? await tg.resolvePhoneNumber(target) : target);
+      return contact(p);
+    } catch (e) {
+      if (e instanceof MtPeerNotFoundError || (tl.RpcError.is(e) && e.code === 400))
+        throw new PublicError('No Telegram account found with this name or number.');
+      throw new PublicError(telegramRefusal(e) ?? 'Telegram did not answer. Nothing was sent.');
+    }
   }
-  async send(o: Outgoing) {
+  private limit() {
+    return AbortSignal.any([this.abort.signal, AbortSignal.timeout(60 * this.second)]);
+  }
+  // The library sends what it was given on its next connection, even after a cancel. Without one, it gets
+  // nothing.
+  private async online() {
+    const end = Date.now() + 60 * this.second;
+    while (this.away || this.closed) {
+      if (this.closed || Date.now() > end) throw new Refused('No connection to Telegram. Nothing was sent.');
+      await sleep(this.second / 2);
+    }
+  }
+  private async upload(f: FileInput) {
+    const photo = ['image/jpeg', 'image/png'].includes(f.mime);
+    // A file alone delivers nothing, so it does not wait for ever either.
+    const lost = new AbortController();
+    const watch = setInterval(() => {
+      if (this.away && Date.now() - this.away > 60 * this.second) lost.abort();
+    }, this.second);
+    const file = await this.tg
+      .uploadFile({
+        file: fs.createReadStream(f.path),
+        fileName: f.name,
+        fileMime: f.mime,
+        fileSize: fs.statSync(f.path).size,
+        requireExtension: photo,
+        abortSignal: AbortSignal.any([this.abort.signal, lost.signal]),
+      })
+      .catch((e) => {
+        throw new Refused(telegramRefusal(e) ?? 'The file did not reach Telegram. Nothing was sent.');
+      })
+      .finally(() => clearInterval(watch));
+    return photo ? InputMedia.photo(file) : InputMedia.document(file, { fileName: f.name });
+  }
+  async send(o: Outgoing): Promise<Sent> {
     const peer = Number(o.chat.id),
-      opts = { replyTo: o.reply ? Number(o.reply.id) : undefined };
-    const f = o.attachment;
-    let result: TgMessage;
-    if (f) {
-      const params = { fileName: f.name, fileMime: f.mime, fileSize: fs.statSync(f.path).size };
-      const file = fs.createReadStream(f.path);
-      const data = ['image/jpeg', 'image/png'].includes(f.mime)
-        ? InputMedia.photo(file, params)
-        : InputMedia.document(file, params);
-      result = await this.tg.sendMedia(peer, data, { ...opts, caption: o.text });
-    } else result = await this.tg.sendText(peer, o.text, opts);
-    const m = telegramMessage(result);
-    check(m, 'Message is not eligible for local archiving.');
-    return m;
+      replyTo = o.reply && Number(o.reply.id),
+      caption = o.text;
+    let result: TgMessage | undefined;
+    try {
+      await this.online();
+      const media = o.attachment && (await this.upload(o.attachment));
+      await this.online();
+      const abortSignal = this.limit();
+      result = media
+        ? await this.tg.sendMedia(peer, media, { replyTo, caption, abortSignal })
+        : await this.tg.sendText(peer, o.text, { replyTo, abortSignal });
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      const reason = telegramRefusal(e);
+      if (reason) throw new Refused(reason);
+      // Telegram has the message, and only its first answer was lost.
+      if (!tl.RpcError.is(e, duplicate)) throw e;
+      const recent = await this.tg.withParams({ abortSignal: this.limit() }).getHistory(peer, { limit: 20 });
+      result = recent.find((m) => m.isOutgoing && m.text === o.text && !m.media === !o.attachment);
+      if (!result) throw e;
+    }
+    return { ...describe(result), temporary: temporary(result) || undefined };
   }
   async download(m: Message) {
-    const [source] = await this.tg.getMessages(Number(m.chat.id), Number(m.id));
-    check(
-      source && source.media instanceof FileLocation && telegramMessage(source)?.media,
-      'Attachment unavailable.',
-    );
-    return this.tg.downloadAsNodeStream(source.media);
+    const [source] = await this.tg.getMessages(Number(m.chat.id), Number(m.id)).catch(postpone);
+    const media = source && telegramMessage(source)?.media && source.media;
+    check(media instanceof FileLocation, 'Attachment unavailable.');
+    const chunks = this.tg.downloadAsIterable(media);
+    return (async function* () {
+      try {
+        yield* chunks;
+      } catch (e) {
+        postpone(e);
+      }
+    })();
   }
   async close(logout: boolean) {
     this.closed = true;
+    clearInterval(this.timer);
     this.abort.abort();
     if (!this.tg) return;
     try {
-      if (logout) await this.tg.logOut();
+      if (logout) await inTime(this.tg.logOut(), 10 * this.second);
     } finally {
       await this.tg.destroy();
     }

@@ -8,7 +8,7 @@ import { check, safeError, type Account, type Chat } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
 import { address, direct, migrateReceipts, pairFor, verifiedTitle, type Pair } from './addresses.ts';
 import { readArchive, writeArchive, type Item } from './archive.ts';
-import type { Row, Room } from './mirror.ts';
+import { inOrder, type Row, type Room } from './mirror.ts';
 
 // Only read the provider's address index. The phone and LID must each
 // independently resolve back to the other in this particular session.
@@ -178,7 +178,7 @@ export function consolidate(s: Store, a: Account, confirmation?: string) {
       );
       const folder = verifiedTitle(chat);
       const rows = s.all<Row>(
-        'SELECT * FROM messages WHERE account=? AND chat IN (?,?) ORDER BY at,id,chat',
+        'SELECT * FROM messages WHERE account=? AND chat IN (?,?) ORDER BY ' + inOrder(),
         a.id,
         phone,
         lid,

@@ -4,9 +4,10 @@ import { actions } from './api.ts';
 import { access } from '../core/access.ts';
 import { safeError } from '../core/model.ts';
 import { rpc } from './ipc.ts';
+import pkg from '../../package.json' with { type: 'json' };
 
 export async function mcp(profile: string) {
-  const server = new McpServer({ name: 'chatmirror', version: '1.4.0' });
+  const server = new McpServer({ name: 'chatmirror', version: pkg.version });
   const invoke = rpc(profile);
   const rights = access(profile).permissions;
   for (const [method, action] of Object.entries(actions)) {

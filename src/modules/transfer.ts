@@ -104,7 +104,9 @@ export class Transfers {
       this.pending.get(upload)!.expires = Date.now() + 900000;
     }
     const r = this.entry(owner, a, upload);
-    check(r.bytes === offset && r.bytes + buf.length <= r.size, 'Upload offset or size mismatch.');
+    // Whoever lost the last answer goes on from here.
+    check(r.bytes === offset, 'Upload offset mismatch. The next offset is ' + r.bytes + '.');
+    check(r.bytes + buf.length <= r.size, 'Upload size mismatch.');
     fs.writeFileSync(r.file.path, buf, { flag: offset ? 'a' : 'wx', mode: 0o600 });
     r.bytes += buf.length;
     r.digest.update(buf);

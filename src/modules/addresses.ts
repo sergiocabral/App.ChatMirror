@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { Store } from '../core/store.ts';
 import { clean, type Account, type Chat, type RecordData } from '../core/model.ts';
-import { hash, label } from '../core/disk.ts';
+import { folderName, hash, sessionDir } from '../core/disk.ts';
 import { access, allowedChats, profiles } from '../core/access.ts';
 
 export type Pair = { phone: string; lid: string };
@@ -23,7 +26,7 @@ export function address(pair: Pair, names: string[]): Chat {
 }
 export function verifiedTitle(chat: Chat) {
   const name = displayName(chat.name);
-  return (name ? label(name) + ' - ' : '') + chat.phone + '-' + hash(chat.id).slice(0, 10);
+  return (name ? folderName(name) + ' - ' : '') + chat.phone + '-' + hash(chat.id).slice(0, 10);
 }
 export function pairFor(s: Store, a: Account, id: string) {
   if (a.provider !== 'whatsapp' || !direct.test(id)) return;
@@ -54,37 +57,69 @@ export function normalizeActors(m: RecordData, pair: Pair) {
     else for (const group of event.reactions) group.actors.forEach(normalize);
   }
 }
+// Direct messages to a phone address can receive reactions through the LID and vice versa. Each address must
+// independently resolve back to the other in this account's own provider data. Never guess from a message.
+export function linked(a: Account, ids: Iterable<string>) {
+  const found = new Map<string, string>();
+  const wanted = new Set([...ids].filter((id) => direct.test(id)));
+  const file = path.join(sessionDir(a.id), 'auth.sqlite');
+  if (a.provider !== 'whatsapp' || !wanted.size || !fs.existsSync(file)) return found;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const find = db.prepare("SELECT value FROM signal_keys WHERE type='lid-mapping' AND id=?");
+    const read = (id: string) => /^"(\d+)"$/.exec(String(find.get(id)?.value))?.[1];
+    for (const id of wanted) {
+      const [number, domain] = id.split('@');
+      const lid = domain === 'lid';
+      const other = read(number + (lid ? '_reverse' : ''));
+      if (other && read(other + (lid ? '' : '_reverse')) === number)
+        found.set(id, other + (lid ? '@s.whatsapp.net' : '@lid'));
+    }
+  } catch {
+    // An unreadable index proves nothing. The messages matter more.
+  } finally {
+    db.close();
+  }
+  return found;
+}
+
+// Messages, cleanup boundaries or a restricted grant under this address. Those need a preview.
+function occupied(s: Store, a: Account, ids: string[]) {
+  const marks = ids.map(() => '?').join();
+  for (const table of ['messages', 'cuts'])
+    if (s.one(`SELECT 1 FROM ${table} WHERE account=? AND chat IN (${marks}) LIMIT 1`, a.id, ...ids))
+      return true;
+  return profiles().some((name) => allowedChats(access(name), a.id)?.some((id) => ids.includes(id)));
+}
 // Provider discovery may bind an unused pair. Never rewrite an existing
 // archive or a restricted grant in the background. Those need a preview.
 export function observe(s: Store, a: Account, one: string, other: string) {
   const pair = pairOf(one, other);
   if (!pair || a.provider !== 'whatsapp' || !s.one('SELECT 1 FROM unified WHERE account=?', a.id)) return;
   const { phone, lid } = pair;
-  const bound = pairFor(s, a, phone) ?? pairFor(s, a, lid);
-  if (bound) {
-    if (bound.phone !== phone || bound.lid !== lid) throw new Error('Conflicting WhatsApp address mapping.');
-    return;
-  }
-  if (
-    s.one('SELECT 1 FROM messages WHERE account=? AND chat IN (?,?) LIMIT 1', a.id, phone, lid) ||
-    s.one('SELECT 1 FROM cuts WHERE account=? AND chat IN (?,?)', a.id, phone, lid)
-  )
-    return;
-  for (const profile of profiles()) {
-    const allowed = allowedChats(access(profile), a.id);
-    if (allowed?.includes(phone) || allowed?.includes(lid)) return;
-  }
-  const names = s.all<{ name: string }>(
-    'SELECT name FROM chats WHERE account=? AND chat IN (?,?) ORDER BY chat',
-    a.id,
-    phone,
-    lid,
-  );
-  const chat = address(
-    pair,
-    names.map((r) => r.name),
-  );
+  const owner = pairFor(s, a, phone),
+    known = pairFor(s, a, lid);
+  if (owner?.lid === lid) return;
   s.tx(() => {
+    // The LID follows the person. A number can change hands, and its old conversation stays as it was.
+    if (owner) s.run('DELETE FROM chat_addresses WHERE account=? AND phone=?', a.id, phone);
+    if (occupied(s, a, known ? [phone] : [phone, lid])) return;
+    if (known) {
+      s.run('UPDATE chat_addresses SET phone=? WHERE account=? AND lid=?', phone, a.id, lid);
+      s.run('UPDATE chats SET phone=? WHERE account=? AND chat=?', phone.split('@')[0], a.id, lid);
+      s.run('DELETE FROM chats WHERE account=? AND chat=?', a.id, phone);
+      return;
+    }
+    const names = s.all<{ name: string }>(
+      'SELECT name FROM chats WHERE account=? AND chat IN (?,?) ORDER BY chat',
+      a.id,
+      phone,
+      lid,
+    );
+    const chat = address(
+      pair,
+      names.map((r) => r.name),
+    );
     s.run('INSERT INTO chat_addresses VALUES(?,?,?)', a.id, phone, lid);
     s.run('DELETE FROM chats WHERE account=? AND chat IN (?,?)', a.id, phone, lid);
     s.run(
@@ -98,6 +133,17 @@ export function observe(s: Store, a: Account, one: string, other: string) {
     );
     migrateReceipts(s, a, pair);
   });
+}
+// Bind the addresses that the provider already knows. A problem here never holds a message back.
+export function relate(s: Store, a: Account, ids: Iterable<string>) {
+  const links = linked(a, ids);
+  for (const [one, other] of links)
+    try {
+      observe(s, a, one, other);
+    } catch {
+      // Without a readable profile there is no telling who could see the result. Keep them apart.
+    }
+  return links;
 }
 export function migrateReceipts(s: Store, a: Account, pair: Pair) {
   s.run(

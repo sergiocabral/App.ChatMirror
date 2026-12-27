@@ -10,7 +10,7 @@ import { Sessions } from '../src/core/sessions.ts';
 import { Api } from '../src/interfaces/api.ts';
 import { Email } from '../src/providers/email.ts';
 import { WebServer } from '../src/web/server.ts';
-import type { Factory, Hooks, Outgoing } from '../src/core/model.ts';
+import { check, Refused, type Factory, type Hooks, type Outgoing } from '../src/core/model.ts';
 
 export async function reserve() {
   const server = createServer();
@@ -33,7 +33,7 @@ export async function fixture(t: TestContext) {
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
   const store = new Store();
   store.settings.mirror = path.join(tmp, 'mirror');
-  const sent: (Outgoing & { account: string })[] = [];
+  const sent: (Outgoing & { account: string; content?: Buffer })[] = [];
   const hooks: Record<string, Hooks> = {};
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -46,6 +46,7 @@ export async function fixture(t: TestContext) {
       async start(pair) {
         if (pair && a.provider === 'telegram') {
           await pair.ask('Login code');
+          pair.show('Telegram did not accept this code. Try again.');
           await pair.ask('Two-step verification', true);
         } else if (pair) {
           if (pair.phone) pair.show('ABCD-EFGH');
@@ -57,16 +58,22 @@ export async function fixture(t: TestContext) {
       async history() {},
       async close() {},
       async resolve(target) {
+        check(/^(@|\+[1-9])/.test(target), 'Use an international phone number.');
+        if (target === '+12025550100') return { id: 'room-2', name: 'Sam Rivera' };
         return { id: target, name: 'New contact' };
       },
       async download() {
         return Readable.from([png]);
       },
       async send(data) {
-        sent.push({ ...data, account: a.id });
+        const { path } = data.attachment ?? {};
+        sent.push({ ...data, account: a.id, content: path ? fs.readFileSync(path) : undefined });
         if (data.text === 'uncertain') throw Error('Lost provider connection');
+        if (data.text === 'refused') throw new Refused('This person does not accept messages.');
         return {
-          chat: data.chat,
+          // Some providers only tell the address of a new person after the first message.
+          chat: data.chat.id === '+12025550150' ? { id: 'room-nina', name: 'Nina Park' } : data.chat,
+          temporary: data.text === 'temporary',
           id: 'sent-' + sent.length,
           from: 'Me',
           text: data.text,

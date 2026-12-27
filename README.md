@@ -17,7 +17,7 @@ Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror
 
 - **WhatsApp** — Scan the QR code or enter your phone number to get a pairing code. [Baileys](https://github.com/WhiskeySockets/Baileys) is unofficial. WhatsApp may restrict your account.
 - **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal or in the local web interface. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
-- **Email** — Enter the IMAP server, user and password of the mailbox. Some providers need an app password. Only the inbox is read and nothing is marked as read. These accounts never send.
+- **Email** — Enter the IMAP server, user and password of the mailbox. Some providers need an app password. Only the inbox is read and nothing is marked as read. When an email leaves the inbox, its copy here is [deleted after 30 days](./docs/operations.md#email-inboxes). These accounts never send.
 
 The initial import requests **30 days** of available history by default, or the whole inbox for email. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
@@ -38,6 +38,10 @@ Run one instance at a time. `npm start` reconnects saved accounts and opens the 
 Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.0.1:8787](http://127.0.0.1:8787). ChatMirror remembers this setting in both terminal and headless mode. **Anyone who can reach the port has full owner access, without a login.** Use only a trusted machine and a [private SSH tunnel](./docs/web.md#connecting-over-ssh).
 
 Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
+
+### Upgrading to 1.5.0
+
+Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. The first synchronization reads the whole period once more, which may take hours in a large account. The database only gains tables that 1.4.0 ignores, so you can go back.
 
 ### Upgrading to 1.2.1
 
@@ -64,7 +68,7 @@ Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output 
 | `accounts`    | `list`, `add`, `reconnect`, `configure`, `rename`, `remove`    |
 | `chats`       | `list`, `browse`, `map` (owner), `consolidate` (offline owner) |
 | `messages`    | `list`, `search`, `send`, `reply`, `status`, `delete` (email)  |
-| `attachments` | `upload`, `download`                                           |
+| `attachments` | `upload`, `download`, `retry`                                  |
 | `sync`        | `pause`, `resume`, `history`                                   |
 | `web`         | `status`, `start [--port PORT]`, `stop` (local owner only)     |
 | `cleanup`     | `preview`, `confirm`                                           |

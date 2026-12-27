@@ -151,13 +151,14 @@ dialog.oncancel = (e) => {
   closeDialog();
 };
 export function toast(message, error = false) {
-  if (dialog.open && error) {
-    const box = dialog.querySelector('.error');
-    box.textContent = message;
-    box.hidden = false;
-    box.scrollIntoView({ block: 'nearest' });
-    return;
-  }
+  if (!dialog.open || !error) return notify(message, error);
+  const box = dialog.querySelector('.error');
+  box.textContent = message;
+  box.hidden = false;
+  box.scrollIntoView({ block: 'nearest' });
+}
+// News that does not belong to the open dialog.
+export function notify(message, error = false) {
   const n = $('toast');
   n.textContent = message;
   n.className = error ? 'bad' : '';
@@ -170,25 +171,75 @@ export function toast(message, error = false) {
     error ? 9000 : 3500,
   );
 }
-export function confirmAction(title, detail, label, fn, danger = true) {
+export function confirmAction(title, detail, label, fn, danger = true, back = closeDialog) {
   modal(
     title,
-    stack(
-      detail,
-      row(space(), button('Cancel', closeDialog), button(label, fn, danger ? 'danger' : 'primary')),
-    ),
+    stack(detail, row(space(), button('Cancel', back), button(label, fn, danger ? 'danger' : 'primary'))),
   );
 }
-const token = document.querySelector('meta[name="chatmirror"]').content;
-export async function call(op, args = {}) {
-  const res = await fetch('/api', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-ChatMirror': token },
-    body: JSON.stringify({ op, args }),
-    cache: 'no-store',
-    redirect: 'error',
-  });
-  const data = await res.json();
-  if (!res.ok) throw Object.assign(Error(data.error || 'Request failed.'), { rejected: true });
+// Only silence counts as a failure. A slow line needs its time for a large answer.
+async function request(path, patience, options, read) {
+  const halt = new AbortController();
+  let timer;
+  const wait = (ms) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => halt.abort(), ms);
+  };
+  wait(patience);
+  try {
+    const res = await fetch(path, { ...options, cache: 'no-store', redirect: 'error', signal: halt.signal });
+    const body = res.body.getReader(),
+      parts = [];
+    for (;;) {
+      wait(20000);
+      const { done, value } = await body.read();
+      if (done) break;
+      parts.push(value);
+    }
+    return { res, data: read(await new Blob(parts).text()) };
+  } catch {
+    throw Error('No answer from ChatMirror. Check the connection and try again.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+const mark = 'meta[name="chatmirror"]';
+let token = document.querySelector(mark).content;
+const version = (value) => value.split(' ')[0];
+// A restarted service has another token for the same page. It did nothing with the old one.
+async function renew(old) {
+  const { data } = await request('/', 20000, {}, (text) =>
+    new DOMParser().parseFromString(text, 'text/html').querySelector(mark),
+  );
+  if (!data || data.content === old) return false;
+  if (version(data.content) !== version(old))
+    throw Object.assign(Error('ChatMirror was updated. Reload this page to go on.'), {
+      rejected: true,
+      updated: true,
+    });
+  token = data.content;
+  return true;
+}
+// These start to answer at once, unless the connection is frozen.
+const quick =
+  /^(accounts\.list|chats\.browse|messages\.(list|search|position|status)|pair\.poll|web\.status)$/;
+export async function call(op, args = {}, renewed = false) {
+  const mine = token;
+  const { res, data } = await request(
+    '/api',
+    quick.test(op) ? 20000 : 120000,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ChatMirror': mine },
+      body: JSON.stringify({ op, args }),
+    },
+    JSON.parse,
+  );
+  if (res.status === 403 && !renewed && (await renew(mine))) return call(op, args, true);
+  if (!res.ok)
+    throw Object.assign(Error(data.error || 'Request failed.'), {
+      rejected: true,
+      uncertain: data.uncertain,
+    });
   return data;
 }

@@ -22,6 +22,7 @@ import {
   when,
   providerIcon,
 } from './ui.js';
+import { follow } from './outbox.js';
 
 const MiB = 1024 ** 2;
 const primary = (text, fn) => button(text, fn, 'primary');
@@ -140,38 +141,41 @@ export function administration({ refresh, stop, accounts }) {
           await done('Profile saved.');
         },
         false,
+        show,
       );
     };
-    modal(
-      old ? 'Edit profile' : 'New profile',
-      stack(
-        field('Name', name),
-        field('Accounts, comma separated', aliases),
-        muted('An asterisk (*) includes future accounts.'),
-        field('Chat restrictions, one account per line', restrictions),
-        muted('Accounts omitted here allow all their chats.'),
-        el('div', 'checks', ...checks.map((x) => x[2])),
-        row(
-          old &&
-            button(
-              'Revoke',
-              () =>
-                confirmAction(
-                  'Revoke ' + old.name + '?',
-                  muted('This removes the application profile. Review the corresponding SSH key separately.'),
-                  'Revoke profile',
-                  async () => {
-                    await call('profiles.drop', old);
-                    await done('Profile revoked.');
-                  },
-                ),
-              'danger-outline',
-            ),
-          space(),
-          primary('Review access', save),
-        ),
+    const form = stack(
+      field('Name', name),
+      field('Accounts, comma separated', aliases),
+      muted('An asterisk (*) includes future accounts.'),
+      field('Chat restrictions, one account per line', restrictions),
+      muted('Accounts omitted here allow all their chats.'),
+      el('div', 'checks', ...checks.map((x) => x[2])),
+      row(
+        old &&
+          button(
+            'Revoke',
+            () =>
+              confirmAction(
+                'Revoke ' + old.name + '?',
+                muted('This removes the application profile. Review the corresponding SSH key separately.'),
+                'Revoke profile',
+                async () => {
+                  await call('profiles.drop', old);
+                  await done('Profile revoked.');
+                },
+                true,
+                show,
+              ),
+            'danger-outline',
+          ),
+        space(),
+        primary('Review access', save),
       ),
     );
+    // Going back finds everything as it was typed.
+    const show = () => modal(old ? 'Edit profile' : 'New profile', form);
+    show();
   }
   function add() {
     const provider = select(
@@ -220,9 +224,12 @@ export function administration({ refresh, stop, accounts }) {
       ),
     );
   }
+  // What was typed comes back after a failure, except secrets.
+  const typed = new Map();
   function login(a) {
-    const server = input('text', 'imap.example.com'),
-      user = input('text', 'Usually the full address'),
+    const old = typed.get(a.id) ?? {};
+    const server = input('text', 'imap.example.com', old.server),
+      user = input('text', 'Usually the full address', old.user),
       password = input('password');
     modal(
       'Connect Email',
@@ -239,7 +246,7 @@ export function administration({ refresh, stop, accounts }) {
             user: value(user, 'the user'),
             password: password.value,
           };
-          password.value = '';
+          typed.set(a.id, { server: data.server, user: data.user });
           const { id } = await call('pair.begin', data);
           watchPair(a, id);
         }),
@@ -248,8 +255,9 @@ export function administration({ refresh, stop, accounts }) {
   }
   function pair(a) {
     if (a.provider === 'email') return login(a);
-    const phone = input('tel', '+country and number');
-    const id = input('number'),
+    const old = typed.get(a.id) ?? {};
+    const phone = input('tel', '+country and number', old.phone);
+    const id = input('number', '', old.apiId),
       hash = input('password');
     const telegram = a.provider === 'telegram';
     modal(
@@ -269,8 +277,8 @@ export function administration({ refresh, stop, accounts }) {
           if (telegram) {
             data.apiId = number(id);
             data.apiHash = value(hash, 'your API hash');
-            hash.value = '';
           }
+          typed.set(a.id, { phone: data.phone, apiId: data.apiId });
           const { id: ticket } = await call('pair.begin', data);
           watchPair(a, ticket);
         }),
@@ -282,7 +290,10 @@ export function administration({ refresh, stop, accounts }) {
       latest = '',
       closed = false;
     const area = stack(muted('Contacting provider…'));
-    modal('Connect ' + a.id, stack(area, button('Cancel', closeDialog)), () => {
+    const again = primary('Try again', () => pair(a));
+    const lost = muted('Connection lost. Trying again…');
+    again.hidden = lost.hidden = true;
+    modal('Connect ' + a.id, stack(area, lost, row(button('Cancel', closeDialog), space(), again)), () => {
       closed = true;
       clearTimeout(timer);
       void call('pair.cancel', { id })
@@ -293,23 +304,26 @@ export function administration({ refresh, stop, accounts }) {
       try {
         const step = await call('pair.poll', { id });
         if (closed) return;
+        lost.hidden = true;
         if (step.state === 'connected') {
           await done('Connected. History will sync in the background.');
           return;
         }
-        if (step.state === 'error') throw Error(step.text);
+        if (step.state === 'error') throw Object.assign(Error(step.text), { final: true });
         if (step.state === 'question') {
           const answer = input('password');
           const submit = primary('Continue', async () => {
-            const value = answer.value;
-            answer.value = '';
+            const { value } = answer;
             if (!value) throw Error('Enter a response.');
-            await call('pair.answer', { id, nonce: step.nonce, value });
-            if (closed) return;
             area.replaceChildren(muted('Waiting for confirmation…'));
-            void poll();
+            try {
+              await call('pair.answer', { id, nonce: step.nonce, value });
+            } finally {
+              // Even without an answer, the service knows whether this one arrived.
+              if (!closed) void poll();
+            }
           });
-          area.replaceChildren(field(step.text, answer), submit);
+          area.replaceChildren(...(step.note ? [hint(step.note)] : []), field(step.text, answer), submit);
           answer.focus();
           return;
         }
@@ -335,7 +349,15 @@ export function administration({ refresh, stop, accounts }) {
           area.replaceChildren(muted('Enter this code on your phone.'), el('strong', 'code', step.text));
         timer = setTimeout(poll, 1000);
       } catch (e) {
-        if (!closed) area.replaceChildren(hint(e.message));
+        if (closed) return;
+        if (e.rejected || e.final) {
+          area.replaceChildren(hint(e.message));
+          again.hidden = false;
+          return;
+        }
+        // The tunnel dropped for a moment. The pairing goes on without this page.
+        lost.hidden = false;
+        timer = setTimeout(poll, 2000);
       }
     }
     void poll();
@@ -365,6 +387,7 @@ export function administration({ refresh, stop, accounts }) {
             'Rename',
             async () => {
               const result = await call('accounts.rename', { ...args, confirmation: v.confirmation });
+              follow(a.id, { alias: v.newAlias });
               await done(
                 result.reconnect === 'pending' ? 'Renamed. Reconnection requested.' : 'Account renamed.',
               );
