@@ -61,8 +61,8 @@ const later = (node) => setTimeout(() => node.isConnected && nearby.observe(node
 function missing({ media: { removed, error }, download }) {
   if (removed) return 'Removed from this archive.';
   if (download === 'gone')
-    return error === 'only the phone can open it'
-      ? 'Too old for WhatsApp. Only the phone can open this file.'
+    return error === 'too old, it may still open on the phone'
+      ? 'Too old for WhatsApp. It may still open on the phone.'
       : 'Nobody has this file anymore.';
   if (download === 'failed')
     return error === 'missing'

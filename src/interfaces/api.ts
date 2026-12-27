@@ -140,7 +140,7 @@ add(
 add(
   'attachments.retry',
   'sync',
-  'Ask the provider again for failed attachments, the newest first. Without a limit, for all of them.',
+  'Ask the provider again for failed attachments, the newest first, and in one chat also for those that are no longer available. Without a limit, for all of them.',
   { account, chat: chat.optional(), message: message.optional(), limit: z.number().int().min(1).optional() },
 );
 add('sync.pause', 'sync', 'Pause this account without logging out.', { account });

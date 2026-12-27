@@ -28,6 +28,7 @@ import type { Arrival, Author } from '../modules/arrivals.ts';
 import {
   check,
   clean,
+  dayMs,
   inTime,
   Gone,
   Later,
@@ -48,11 +49,20 @@ import { messageBody, messageContext, messageFile, messageText, silent } from '.
 export const whatsappBrowser = (fullHistory: boolean, byNumber: boolean) =>
   byNumber || !fullHistory ? Browsers.ubuntu('Chrome') : Browsers.macOS('Desktop');
 
-const onlyThere = 'only the phone can open it';
+const onlyThere = 'too old, it may still open on the phone';
+// After so many copies in a row that open nowhere else, the phone is left alone.
+const enough = 10;
 const statusOf = (error: unknown) =>
   (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
 // WhatsApp keeps files for some weeks. Then the address expires, and in the end the file is deleted.
 const tooOld = (error: unknown) => [403, 404, 410].includes(statusOf(error)!);
+// Why the phone does not send a file, by the name or the number of the reason.
+function denied(error: Error) {
+  const reason = /re-upload.*\((.*)\)/.exec(error.message)?.[1];
+  if (!reason) return error;
+  if (['NOT_FOUND', '2'].includes(reason)) return new Gone('no longer on the phone');
+  return new PublicError('the phone could not send it (' + reason + ')');
+}
 
 export function pairingFailure(error: unknown) {
   const e = error as { message?: string; data?: number | string } | undefined;
@@ -276,7 +286,10 @@ export class WhatsApp implements Client {
   private answered?: (page: History) => boolean;
   // Attachments that WhatsApp no longer has, each with its turn at the phone, when the phone was asked and an
   // answer that came late.
-  private expired = new Map<string, { turn: number; asked: number; tries: number; late?: WAMessage }>();
+  private expired = new Map<
+    string,
+    { turn: number; asked: number; tries: number; late?: WAMessage | PublicError }
+  >();
   private phoneAnswers = true;
   // How many copies in a row came from the phone locked for everyone else.
   private locked = 0;
@@ -722,6 +735,7 @@ export class WhatsApp implements Client {
     mine.tries = tries;
     if (mine.late) {
       this.expired.delete(id!);
+      if (mine.late instanceof PublicError) throw mine.late;
       return mine.late;
     }
     // It may still be sending this one.
@@ -735,35 +749,28 @@ export class WhatsApp implements Client {
       this.phoneFree = mine.turn + gap;
     }
     const turn = Math.max(mine.turn, this.phoneTurn + gap);
-    // In a long line, somebody may find out in the meantime that there is no need to wait.
-    if (turn > now) throw new Later(Math.min(turn - now, 60 * minute), waiting);
+    if (turn > now) throw new Later(turn - now, waiting);
     this.phoneTurn = turn;
     this.phoneFree = Math.max(this.phoneFree, turn + gap);
     mine.turn = 0;
     mine.asked = now;
-    const answer = this.socket!.updateMediaMessage(raw);
+    const answer = this.socket!.updateMediaMessage(raw).catch((error) => {
+      throw denied(error);
+    });
     // The phone answers after it sent the file, which may take longer than anyone waits here.
-    void answer.then(
-      (fresh) => {
-        mine.late = fresh;
-        this.phoneAnswers = true;
-      },
-      () => {},
-    );
+    const take = (late: WAMessage | PublicError) => {
+      mine.late = late;
+      this.phoneAnswers = true;
+    };
+    void answer.then(take, (error) => error instanceof PublicError && take(error));
     try {
       const fresh = await inTime(answer, 30 * this.second);
       this.expired.delete(id!);
       return fresh;
     } catch (error) {
-      const { message, output } = error as { message: string; output?: object };
-      if (output) {
+      if (error instanceof PublicError || statusOf(error)) {
         this.expired.delete(id!);
-        const reason = /re-upload.*\((.*)\)/.exec(message)?.[1];
-        if (!reason) throw error;
-        this.phoneAnswers = true;
-        // An error comes by its name or its number.
-        if (['NOT_FOUND', '2'].includes(reason)) throw new Gone('no longer on the phone');
-        throw new PublicError('the phone could not send it (' + reason + ')');
+        throw error;
       }
       // One silence is about the file. Another right after it is about the phone, and then the line stops for
       // ten minutes.
@@ -788,24 +795,32 @@ export class WhatsApp implements Client {
       try {
         return await stream(raw);
       } catch (error) {
-        if (!tooOld(error)) throw error;
+        // It still has everything of the last two weeks, so then it only refuses for a moment.
+        if (!tooOld(error) || Date.now() - m.at < 14 * dayMs) throw error;
       }
-    // It would be the same with the next one, unless a person wants to know.
-    if (this.locked >= 10 && tries >= 0) {
+    const mine = this.expired.get(id),
+      coming = mine?.late || (mine?.asked && Date.now() - mine.asked < 600 * this.second);
+    // It would be the same with the next one, unless a person wants to know or the phone is sending it.
+    if (this.locked >= enough && tries >= 0 && !coming) {
       this.expired.delete(id);
+      this.phoneFree = 0;
       throw new Gone(onlyThere);
     }
-    // A file that is missing right after the phone sent it is a failure like any other.
-    return this.opened(await stream(await this.renew(raw, tries)));
+    const copy = await stream(await this.renew(raw, tries)).catch((error) => {
+      // It would be refused again, and each time the phone would send it once more. A file that is missing right
+      // after that is a failure like any other.
+      throw statusOf(error) === 403 ? new PublicError('unavailable (403)') : error;
+    });
+    return this.opened(copy, tries);
   }
   // Many phones encrypt the file again, with a key that they do not tell their linked devices.
-  private async *opened(copy: AsyncIterable<Uint8Array>) {
+  private async *opened(copy: AsyncIterable<Uint8Array>, tries: number) {
     try {
       yield* copy;
     } catch (error) {
-      if (statusOf(error) !== 400) throw error;
-      this.locked++;
-      throw new Gone(onlyThere);
+      if ((error as Error).message !== 'Media MAC mismatch') throw error;
+      // A person may ask for the same file many times. That says nothing about the others.
+      throw new Gone(onlyThere, tries >= 0 && ++this.locked === enough);
     }
     this.locked = 0;
   }

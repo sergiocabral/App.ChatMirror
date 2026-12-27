@@ -351,15 +351,15 @@ export class Sessions {
       this.sync(fresh, r);
     } else void this.connect(fresh).catch(() => {});
   }
-  // Ask again for the newest attachments that failed. A single one goes before the others, even if it was
-  // waiting for its next try or given up.
+  // Ask again for the newest attachments that failed, and in one chat also for those that were given up. A single
+  // one goes before the others, even if it was waiting for its next try.
   refetch(a: Account, chat: string | null = null, message: string | null = null, limit = -1) {
     let { changes } = this.s.run(
       `UPDATE messages SET download='pending' WHERE rowid IN (SELECT rowid FROM messages
  WHERE account=? AND (download='failed' OR (download='gone' AND ? IS NOT NULL))
  AND chat=coalesce(?,chat) AND id=coalesce(?,id) ORDER BY at DESC LIMIT ?)`,
       a.id,
-      message,
+      chat,
       chat,
       message,
       limit,

@@ -162,8 +162,14 @@ export class LoginRequired extends PublicError {
 // A connection problem that may pass by itself.
 export class Temporary extends PublicError {}
 export class Refused extends PublicError {}
-// No other try would bring this file.
-export class Gone extends PublicError {}
+// No other try would bring this file. It may also end the wait of the others.
+export class Gone extends PublicError {
+  others: boolean;
+  constructor(message: string, others = false) {
+    super(message);
+    this.others = others;
+  }
+}
 export class Uncertain extends PublicError {
   sent?: Sent;
   constructor(sent?: Sent) {

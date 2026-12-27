@@ -198,9 +198,11 @@ export class Mirror {
     const revealed =
       old && label(old) && !label(v) && !old.edited && !v.edited && !old.trimmed && !old.deleted;
     if (old && !revealed) {
-      // Earlier versions missed the author of some messages. The provider sets the time, so a newer message with
-      // the same ID signs nothing.
-      const signs = !!v.senderId && !old.senderId && v.at === old.at;
+      // Whoever writes chooses the ID, but not the time.
+      const sameTime = v.at === old.at,
+        same = sameTime || (v.mine === old.mine && v.senderId === old.senderId);
+      // Earlier versions missed the author of some messages.
+      const signs = sameTime && !!v.senderId && !old.senderId;
       if (signs) {
         const from = old.from === old.chat.id ? v.from : old.from;
         this.save(a, { ...old, from, senderId: v.senderId }, before.pointer, before.download, before.bytes);
@@ -213,8 +215,12 @@ export class Mirror {
         !old.media?.file &&
         !old.media?.removed &&
         // The phone finds a file of a group by the author.
-        (before.download === 'failed' || !before.pointer || signs);
-      if (v.media && (!old.media || refresh) && !old.deleted && !v.deleted) {
+        (before.download === 'failed' ||
+          !before.pointer ||
+          signs ||
+          // It was given up, but now it has another address.
+          (before.download === 'gone' && pointer !== before.pointer));
+      if (same && v.media && (!old.media || refresh) && !old.deleted && !v.deleted) {
         const updated = record(this.row(a, v.chat.id, v.id)!);
         if (!this.cut(a, v.chat.id, 'media', before.at)) {
           updated.media = v.media;
@@ -675,6 +681,8 @@ export class Mirror {
       );
       if (pause) this.postpone(r, tries + 1, Date.now() + pause);
       else this.settled(r);
+      if (failure instanceof Gone && failure.others)
+        this.store.run('UPDATE attempts SET after=0 WHERE account=?', a.id);
       return now;
     } finally {
       fs.rmSync(tmp, { force: true });
