@@ -64,6 +64,9 @@ const minute = 60000,
 // How long to wait before each new try of an attachment. After the last one, only a person asks again.
 const pauses = [1, 5, 30, 120, 360, 1440, 1440, 1440, 1440].map((n) => n * minute);
 const unfinished = '.part-';
+// The space that files leave to the messages, and the size that makes a file large.
+const margin = 256 * 1024 ** 2,
+  large = 20 * 1024 ** 2;
 // A transfer that stops moving never ends by itself.
 const patience = { start: 2 * minute, chunk: minute };
 // What could not be read has a label in its place, until its content comes.
@@ -306,6 +309,23 @@ export class Mirror {
       (!a.quota || (priorSize ?? this.store.mirrorSize(a.id)) + delta <= a.quota)
     );
   }
+  // Files stop before the limit. Otherwise a group full of videos would end the archive of every account.
+  private holds(a: Account, size: number, scratch: number, priorSize?: number) {
+    return this.canWrite(a, size + Math.min(margin, a.quota / 10), scratch + margin, priorSize);
+  }
+  // A large file also leaves the space that the small ones still need, here and in the other accounts.
+  private takes(a: Account, size: number) {
+    const { own, all } =
+      size > large
+        ? this.store.one<{ own: number; all: number }>(
+            `SELECT coalesce(sum(size) FILTER (WHERE account=?),0) own,coalesce(sum(size),0) "all" FROM
+ (SELECT account,json_extract(data,'$.media.size') size FROM messages WHERE download='pending') WHERE size<=?`,
+            a.id,
+            large,
+          )!
+        : { own: 0, all: 0 };
+    return this.holds(a, size + own, size + all);
+  }
   // A full disk must not turn a warning into another failure. It waits for the next flush.
   gap(a: Account, msg: string) {
     this.warnings.set(a.id, msg);
@@ -526,7 +546,7 @@ export class Mirror {
     const relative = mediaName(m),
       final = filePath(dir, relative);
     const tmp = filePath(a.root, unfinished + randomUUID());
-    let fits = this.canWrite(a, media.size || 0),
+    let fits = this.takes(a, media.size || 0),
       total = 0,
       failure: unknown;
     try {
@@ -547,7 +567,7 @@ export class Mirror {
               if (part.done) break;
               if (!isLive()) return now;
               total += part.value.length;
-              fits = this.canWrite(a, total, part.value.length, priorSize);
+              fits = this.holds(a, total, part.value.length, priorSize);
               if (!fits) break;
               fs.writeFileSync(handle, part.value);
             }
@@ -570,7 +590,7 @@ export class Mirror {
       const latest = this.row(a, r.chat, r.id);
       if (latest?.download !== 'pending') return now;
       const updated = record(latest);
-      if (!failure && (!fits || !this.canWrite(this.store.account(a.id), total, 0))) {
+      if (!failure && (!fits || !this.holds(this.store.account(a.id), total, 0))) {
         if (!this.canWrite(this.store.account(a.id), 0)) {
           this.low(a);
           return now;

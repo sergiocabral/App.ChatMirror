@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { free } from '../src/core/disk.ts';
 import { Store } from '../src/core/store.ts';
 import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { Cleanup, cutoff } from '../src/modules/cleanup.ts';
@@ -188,6 +189,57 @@ test('a file that fails waits longer each time, and none holds the others', asyn
   assert.equal(state('broken').error, 'unavailable');
   assert.ok(state('busy').file);
   assert.deepEqual(store.all('SELECT * FROM attempts'), []);
+});
+
+test('files stop before the messages do, and a large one leaves the space that the small ones need', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  const MiB = 1024 ** 2;
+  const limit = (quota: number) => {
+    a.quota = quota;
+    store.run('UPDATE accounts SET quota=?', quota);
+    store.run('DELETE FROM attempts');
+  };
+  const sizes: Record<string, number> = {};
+  const add = (id: string, size: number, at: number) => {
+    sizes[id] = size;
+    m.ingest(a, { ...msg, id, at, media: { name: id + '.bin', mime: 'application/zip', size } });
+  };
+  const client = {
+    async download({ id }) {
+      return (async function* () {
+        yield Buffer.alloc(sizes[id]);
+      })();
+    },
+  } satisfies Pick<Client, 'download'>;
+  const round = async () => {
+    while ((await m.fetchOne(a, client, () => true)) <= Date.now());
+    return Object.keys(sizes).filter((id) => m.message(a, '1', id).media!.file);
+  };
+  // It is under the limit, but would leave no room for the messages.
+  limit(1000000);
+  add('tight', 950000, msg.at);
+  assert.deepEqual(await round(), []);
+  assert.equal(m.message(a, '1', 'tight').media!.error, 'waiting for space');
+  m.ingest(a, { ...msg, id: 'later', text: 'Still here' });
+  m.flush(a);
+  assert.equal(store.account(a.id).paused, 0);
+  add('loose', 800000, msg.at);
+  assert.deepEqual(await round(), ['loose']);
+  // The same with the free space of the disk, whose reserve belongs to the messages.
+  limit(0);
+  const { reserveBytes } = store.settings;
+  store.settings.reserveBytes = free(a.root) - 200 * MiB;
+  assert.deepEqual(await round(), ['loose']);
+  assert.equal(store.account(a.id).paused, 0);
+  store.settings.reserveBytes = reserveBytes;
+  // The newest is large, and the small ones would not fit after it.
+  limit(50 * MiB);
+  add('film', 30 * MiB, msg.at + 2);
+  add('photo', 9 * MiB, msg.at + 1);
+  add('song', 8 * MiB, msg.at);
+  assert.deepEqual(await round(), ['tight', 'loose', 'photo', 'song']);
+  limit(60 * MiB);
+  assert.deepEqual(await round(), ['tight', 'loose', 'film', 'photo', 'song']);
 });
 
 test('messages of the same second keep the order in which they were sent', (t) => {

@@ -53,3 +53,7 @@
 - A refused message says why, and one that found no connection never leaves later by itself. Phone numbers may have spaces, dashes and parentheses, and the recipient is checked before writing. In the web interface, messages leave in the background, also over a slow line or across a restart of the service, and each conversation keeps its draft. **Send** works again in the terminal menu.
 - WhatsApp buttons, lists, polls, places, contacts and calls are saved as readable text. Names chosen by groups and people reach the list. Messages of the same second keep the order in which they were sent.
 - Tested with synthetic WhatsApp and Telegram servers that speak the real protocols. The cases cover waiting messages, interruptions in the middle of an import, refused and ended logins, long waits, wrong codes, expired files, lost answers and refused sends. The new tables are ignored by 1.4.0, so an update can be undone.
+
+## 1.5.1
+
+- Files no longer take the last space of the disk or of the quota. Before, one group with many large files could fill the disk, and then every account paused. Files now stop 256 MiB earlier and messages go on. A file above 20 MiB also waits while smaller ones still need the space.
