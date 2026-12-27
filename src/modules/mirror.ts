@@ -338,16 +338,19 @@ export class Mirror {
   }
   // A large file also leaves the space that the small ones still need, here and in the other working accounts.
   private takes(a: Account, size: number) {
-    const { own, all } =
-      size > large
-        ? this.store.one<{ own: number; all: number }>(
-            `SELECT coalesce(sum(size) FILTER (WHERE account=?),0) own,coalesce(sum(size),0) "all" FROM
- (SELECT account,json_extract(data,'$.media.size') size FROM messages WHERE download='pending'
-  AND account IN (SELECT id FROM accounts WHERE active=1 AND NOT paused)) WHERE size<=?`,
-            a.id,
-            large,
-          )!
-        : { own: 0, all: 0 };
+    let own = 0,
+      all = 0;
+    if (size > large)
+      for (const { id, quota, small } of this.store.all<Account & { small: number }>(
+        `SELECT a.id,a.quota,sum(json_extract(m.data,'$.media.size')) small FROM accounts a JOIN messages m ON m.account=a.id
+ WHERE a.active=1 AND NOT a.paused AND m.download='pending' AND json_extract(m.data,'$.media.size')<=? GROUP BY a.id`,
+        large,
+      )) {
+        if (id === a.id) own = small;
+        // They take no more than the limit of their account lets in.
+        const left = quota ? quota - Math.min(margin, quota / 10) - this.store.mirrorSize(id) : Infinity;
+        all += Math.min(small, Math.max(0, left));
+      }
     return this.holds(a, size + own, size + all);
   }
   // A full disk must not turn a warning into another failure. It waits for the next flush.

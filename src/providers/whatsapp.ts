@@ -48,9 +48,15 @@ import { messageBody, messageContext, messageFile, messageText, silent } from '.
 export const whatsappBrowser = (fullHistory: boolean, byNumber: boolean) =>
   byNumber || !fullHistory ? Browsers.ubuntu('Chrome') : Browsers.macOS('Desktop');
 
+const onlyThere = 'only the phone can open it';
+const statusOf = (error: unknown) =>
+  (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+// WhatsApp keeps files for some weeks. Then the address expires, and in the end the file is deleted.
+const tooOld = (error: unknown) => [403, 404, 410].includes(statusOf(error)!);
+
 export function pairingFailure(error: unknown) {
-  const e = error as { message?: string; data?: number | string; output?: { statusCode?: number } };
-  const code = Number(e?.data || e?.output?.statusCode);
+  const e = error as { message?: string; data?: number | string } | undefined;
+  const code = Number(e?.data || statusOf(error));
   const why = String(e?.message || '');
   if (code === 429 || /rate.overlimit|too.many/i.test(why))
     return 'WhatsApp rate limit. Wait before requesting another code.';
@@ -272,6 +278,8 @@ export class WhatsApp implements Client {
   // answer that came late.
   private expired = new Map<string, { turn: number; asked: number; tries: number; late?: WAMessage }>();
   private phoneAnswers = true;
+  // How many copies in a row came from the phone locked for everyone else.
+  private locked = 0;
   // The next free turn and the last one that was used.
   private phoneFree = 0;
   private phoneTurn = 0;
@@ -382,9 +390,7 @@ export class WhatsApp implements Client {
           const raw = proto.WebMessageInfo.decode(Buffer.from(data, 'base64')) as WAMessage;
           await this.socket!.upsertMessage(raw, 'append');
         } catch (error) {
-          const code = (error as { output?: { statusCode?: number } }).output?.statusCode;
-          // WhatsApp keeps these files for some weeks.
-          if ([403, 404, 410].includes(code!)) this.notes(({ parts }) => (parts[id] = ''));
+          if (tooOld(error)) this.notes(({ parts }) => (parts[id] = ''));
           else this.hooks.gap('Part of the history could not be downloaded.');
         }
       // The library may still be busy with this one.
@@ -523,7 +529,7 @@ export class WhatsApp implements Client {
           this.hooks.ready(jidNormalizedUser(sock.user!.id));
         }
         if (ev.connection === 'close') {
-          const code = (ev.lastDisconnect?.error as { output?: { statusCode: number } })?.output?.statusCode;
+          const code = statusOf(ev.lastDisconnect?.error);
           this.connected = false;
           if (code === DisconnectReason.restartRequired) {
             await auth.saveCreds();
@@ -729,7 +735,8 @@ export class WhatsApp implements Client {
       this.phoneFree = mine.turn + gap;
     }
     const turn = Math.max(mine.turn, this.phoneTurn + gap);
-    if (turn > now) throw new Later(turn - now, waiting);
+    // In a long line, somebody may find out in the meantime that there is no need to wait.
+    if (turn > now) throw new Later(Math.min(turn - now, 60 * minute), waiting);
     this.phoneTurn = turn;
     this.phoneFree = Math.max(this.phoneFree, turn + gap);
     mine.turn = 0;
@@ -774,15 +781,33 @@ export class WhatsApp implements Client {
   async download(m: Message, tries = 0) {
     const saved = m.pointer && proto.WebMessageInfo.decode(Buffer.from(m.pointer, 'base64'));
     if (!saved || !saved.key) throw new Gone('unavailable');
-    const raw = { ...saved, key: saved.key };
-    const sent = this.expired.has(raw.key.id!) && (await this.renew(raw, tries));
-    return downloadMediaMessage(
-      sent || raw,
-      'stream',
-      {},
-      // A file that is missing right after the phone sent it is a failure like any other.
-      sent ? undefined : { logger, reuploadRequest: (message) => this.renew(message, tries) },
-    );
+    const raw = { ...saved, key: saved.key },
+      id = raw.key.id!;
+    const stream = (message: WAMessage) => downloadMediaMessage(message, 'stream', {});
+    if (!this.expired.has(id))
+      try {
+        return await stream(raw);
+      } catch (error) {
+        if (!tooOld(error)) throw error;
+      }
+    // It would be the same with the next one, unless a person wants to know.
+    if (this.locked >= 10 && tries >= 0) {
+      this.expired.delete(id);
+      throw new Gone(onlyThere);
+    }
+    // A file that is missing right after the phone sent it is a failure like any other.
+    return this.opened(await stream(await this.renew(raw, tries)));
+  }
+  // Many phones encrypt the file again, with a key that they do not tell their linked devices.
+  private async *opened(copy: AsyncIterable<Uint8Array>) {
+    try {
+      yield* copy;
+    } catch (error) {
+      if (statusOf(error) !== 400) throw error;
+      this.locked++;
+      throw new Gone(onlyThere);
+    }
+    this.locked = 0;
   }
   async close(logout: boolean) {
     this.closed = true;

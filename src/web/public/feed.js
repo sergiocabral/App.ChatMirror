@@ -60,7 +60,10 @@ const later = (node) => setTimeout(() => node.isConnected && nearby.observe(node
 // What happened to a file that is not here.
 function missing({ media: { removed, error }, download }) {
   if (removed) return 'Removed from this archive.';
-  if (download === 'gone') return 'Nobody has this file anymore.';
+  if (download === 'gone')
+    return error === 'only the phone can open it'
+      ? 'Too old for WhatsApp. Only the phone can open this file.'
+      : 'Nobody has this file anymore.';
   if (download === 'failed')
     return error === 'missing'
       ? 'This file is no longer in its folder.'

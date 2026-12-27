@@ -162,7 +162,7 @@ export class LoginRequired extends PublicError {
 // A connection problem that may pass by itself.
 export class Temporary extends PublicError {}
 export class Refused extends PublicError {}
-// Nobody has this file anymore, so nobody has to ask for it again.
+// No other try would bring this file.
 export class Gone extends PublicError {}
 export class Uncertain extends PublicError {
   sent?: Sent;

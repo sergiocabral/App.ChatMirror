@@ -51,7 +51,7 @@ Only send with explicit permission for the selected account, destination and con
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 1y --part media
 ```
 
-`attachments retry` asks again for the newest files that failed, up to `--limit`. With `--chat` and `--message` it asks for that one, before all the others and even if nobody had it the last time.
+`attachments retry` asks again for the newest files that failed, up to `--limit`. With `--chat` and `--message` it asks for that one, before all the others and even if it counts as `gone`.
 
 For email use `--provider email`. The default is then the whole inbox. Add and reconnect request a local login. They never accept login credentials. Use **I** at the terminal or **Sign in** on its card in the owner web interface. For cleanup, review the counts first. The exact account and any `--chat` filter must match the preview. For `--account '*'`, review and confirm each result separately. The following operations change local state and require explicit owner approval.
 

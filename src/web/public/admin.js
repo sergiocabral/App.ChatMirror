@@ -414,7 +414,7 @@ export function administration({ refresh, stop, accounts, open }) {
         ['Waiting for space', a.waitingForSpace],
         ['Waiting for the phone', a.waitingForPhone],
         ['Failed', a.failed],
-        ['Nobody has them anymore', a.gone],
+        ['No longer available', a.gone],
       ].filter(([, fact]) => fact);
       pieces(body, [
         [
@@ -443,6 +443,14 @@ export function administration({ refresh, stop, accounts, open }) {
           () =>
             muted(
               'The ones that wait for the phone come a few per minute, while it is online. Keep it on Wi-Fi, because it sends them over its own connection.',
+            ),
+        ],
+        [
+          'gone',
+          a.gone > 0 && a.provider === 'whatsapp',
+          () =>
+            muted(
+              'WhatsApp keeps files for some weeks. The ones that are no longer available may still open on the phone.',
             ),
         ],
         ['failed', a.failed > 0 && connected, () => button('Try the failed files again', retryFailed)],

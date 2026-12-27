@@ -1320,6 +1320,7 @@ test('a long conversation stays light, and nothing in it gets old', async (t) =>
     ['pending', 'waiting for the phone', 'Waiting for the phone, the only one that still has this file.'],
     ['pending', 'waiting for space', 'Waiting for free space.'],
     ['gone', 'no longer on the phone', 'Nobody has this file anymore.'],
+    ['gone', 'only the phone can open it', 'Too old for WhatsApp. Only the phone can open this file.'],
     ['failed', 'the phone did not answer', 'This file could not be downloaded: the phone did not answer.'],
   ]) {
     sql(download, error);
@@ -1632,6 +1633,11 @@ test('every state of an account says what happens and offers the way out', async
   await card('studio').getByText('Waiting for the phone to send 1 older file').waitFor();
   await card('studio').getByText('Manage').click();
   await dialog.getByText('The ones that wait for the phone come a few per minute').waitFor();
+  waits('only the phone can open it');
+  store.run("UPDATE messages SET download='gone' WHERE account='studio' AND id='m53'");
+  await round(page);
+  await dialog.getByText('The ones that are no longer available may still open on the phone.').waitFor();
+  await dialog.getByText('No longer available', { exact: true }).waitFor();
   // The dialog goes on telling what happens, and keeps what is being typed.
   await dialog.getByLabel('Space limit in GB').fill('7');
   await dialog.getByText(/^58 messages/).waitFor();

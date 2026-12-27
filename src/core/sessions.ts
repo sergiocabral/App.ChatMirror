@@ -352,7 +352,7 @@ export class Sessions {
     } else void this.connect(fresh).catch(() => {});
   }
   // Ask again for the newest attachments that failed. A single one goes before the others, even if it was
-  // waiting for its next try or nobody had it.
+  // waiting for its next try or given up.
   refetch(a: Account, chat: string | null = null, message: string | null = null, limit = -1) {
     let { changes } = this.s.run(
       `UPDATE messages SET download='pending' WHERE rowid IN (SELECT rowid FROM messages

@@ -264,7 +264,7 @@ test('files stop before the messages do, and a large one leaves the space that t
   assert.deepEqual(await round(), ['tight', 'loose', 'photo', 'song']);
   limit(60 * MiB);
   assert.deepEqual(await round(), ['tight', 'loose', 'film', 'photo', 'song']);
-  // The small ones of another account only count while it works.
+  // The small ones of another account only count while it works, and as far as its own limit goes.
   limit(0);
   const other = store.add('other', 'telegram', path.join(path.dirname(a.root), 'other'), 30, 0);
   store.run("UPDATE accounts SET active=1 WHERE id='other'");
@@ -275,13 +275,19 @@ test('files stop before the messages do, and a large one leaves the space that t
       media: { name: 'a.bin', mime: 'application/zip', size: 18 * MiB },
     });
   store.settings.reserveBytes = free(a.root) - 500 * MiB;
-  add('late film', 30 * MiB, msg.at + 3);
-  await round();
-  assert.equal(m.message(a, '1', 'late film').media!.error, 'waiting for space');
-  store.run("UPDATE accounts SET paused=1 WHERE id='other'");
-  store.run('DELETE FROM attempts');
-  await round();
-  assert.ok(m.message(a, '1', 'late film').media!.file);
+  for (const [id, change, undo] of [
+    ['late film', 'paused=1', 'paused=0'],
+    ['last film', 'quota=' + 100 * MiB, 'quota=0'],
+  ] as const) {
+    add(id, 30 * MiB, msg.at + 3);
+    await round();
+    assert.equal(m.message(a, '1', id).media!.error, 'waiting for space');
+    store.run(`UPDATE accounts SET ${change} WHERE id='other'`);
+    store.run('DELETE FROM attempts');
+    await round();
+    assert.ok(m.message(a, '1', id).media!.file);
+    store.run(`UPDATE accounts SET ${undo} WHERE id='other'`);
+  }
 });
 
 test('files that do not fit wait together, and all of them come once there is space', async (t) => {
