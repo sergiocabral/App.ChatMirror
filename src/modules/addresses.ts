@@ -153,6 +153,7 @@ export function observe(s: Store, a: Account, one: string, other: string) {
       s.run('UPDATE chat_addresses SET phone=? WHERE account=? AND lid=?', phone, a.id, lid);
       s.run('UPDATE chats SET phone=? WHERE account=? AND chat=?', phone.split('@')[0], a.id, lid);
       s.run('DELETE FROM chats WHERE account=? AND chat=?', a.id, phone);
+      migrateChoice(s, a, pair);
       return;
     }
     const names = s.all<{ name: string }>(
@@ -177,6 +178,7 @@ export function observe(s: Store, a: Account, one: string, other: string) {
       verifiedTitle(chat),
     );
     migrateReceipts(s, a, pair);
+    migrateChoice(s, a, pair);
   });
 }
 // Bind the addresses that the provider already knows. A problem here never holds a message back.
@@ -189,6 +191,11 @@ export function relate(s: Store, a: Account, ids: Iterable<string>) {
       // Without a readable profile there is no telling who could see the result. Keep them apart.
     }
   return links;
+}
+// What to keep of a person follows the person. A choice for the LID prevails.
+export function migrateChoice(s: Store, a: Account, { phone, lid }: Pair) {
+  s.run('UPDATE OR IGNORE keeping SET scope=? WHERE account=? AND scope=?', lid, a.id, phone);
+  s.run('DELETE FROM keeping WHERE account=? AND scope=?', a.id, phone);
 }
 export function migrateReceipts(s: Store, a: Account, pair: Pair) {
   s.run(

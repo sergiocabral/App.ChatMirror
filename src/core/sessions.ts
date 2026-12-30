@@ -18,6 +18,7 @@ import { privateDir, sessionDir } from './disk.ts';
 import { canonical } from '../modules/addresses.ts';
 import { Arrivals, Reactions } from '../modules/arrivals.ts';
 import { compare } from '../modules/inbox.ts';
+import { choose, realign, type Plan } from '../modules/keeping.ts';
 import { settle } from '../modules/messenger.ts';
 import { FolderMissing, Mirror, record, type Row } from '../modules/mirror.ts';
 import type { Store } from './store.ts';
@@ -147,6 +148,7 @@ export class Sessions {
     this.timer = setInterval(() => this.tick(), 500);
     for (const a of this.s.accounts()) {
       this.m.sweep(a);
+      realign(this.s, a);
       if (a.active === 1 && !a.paused) void this.connect(a).catch(() => {});
     }
   }
@@ -352,14 +354,16 @@ export class Sessions {
     } else void this.connect(fresh).catch(() => {});
   }
   // Ask again for the newest attachments that failed, and in one chat also for those that were given up. A single
-  // one goes before the others, even if it was waiting for its next try.
+  // one goes before the others, even if it was waiting for its next try or the chat keeps no files.
   refetch(a: Account, chat: string | null = null, message: string | null = null, limit = -1) {
     let { changes } = this.s.run(
-      `UPDATE messages SET download='pending' WHERE rowid IN (SELECT rowid FROM messages
- WHERE account=? AND (download='failed' OR (download='gone' AND ? IS NOT NULL))
+      `UPDATE messages SET data=iif(download='skipped',json_remove(data,'$.media.error'),data),download='pending'
+ WHERE rowid IN (SELECT rowid FROM messages
+ WHERE account=? AND (download='failed' OR (download='gone' AND ? IS NOT NULL) OR (download='skipped' AND ? IS NOT NULL))
  AND chat=coalesce(?,chat) AND id=coalesce(?,id) ORDER BY at DESC LIMIT ?)`,
       a.id,
       chat,
+      message,
       chat,
       message,
       limit,
@@ -375,6 +379,14 @@ export class Sessions {
     else if (chat) this.clients.get(a.id)?.client?.askAgain?.();
     this.wake(a.id);
     return changes;
+  }
+  keep(a: Account, plan: Plan) {
+    const files = choose(this.s, a, plan);
+    const r = this.clients.get(a.id);
+    // What was missed in the meantime may still be at the provider.
+    if (r && plan.moves.some((m) => m.from === 'nothing' && m.to !== 'nothing')) r.again = 0;
+    this.wake(a.id);
+    return files;
   }
   configure(a: Account, quota: number) {
     this.s.run('UPDATE accounts SET quota=? WHERE id=?', quota, a.id);
@@ -593,7 +605,8 @@ export class Sessions {
             since,
             since,
           )
-          .map(record),
+          .map(record)
+          .filter((m) => this.m.keeps(a, m.chat) !== 'nothing'),
       recent: () => {
         const row = this.s.one<Row>(
           `SELECT * FROM messages m WHERE account=? AND EXISTS
@@ -602,9 +615,11 @@ export class Sessions {
         );
         return row && record(row);
       },
+      wanted: (chat) => this.m.keeps(a, { id: chat }) !== 'nothing',
       past: (chat) => this.s.one('SELECT since,until FROM history WHERE account=? AND chat=?', a.id, chat),
       covered: (chat, since, until = Date.now()) => {
-        if (active())
+        // What came after a choice to keep nothing is missing here.
+        if (active() && this.m.keeps(a, { id: chat }) !== 'nothing')
           this.s.run(
             `INSERT INTO history VALUES(?,?,?,?)
  ON CONFLICT(account,chat) DO UPDATE SET since=excluded.since,until=excluded.until`,

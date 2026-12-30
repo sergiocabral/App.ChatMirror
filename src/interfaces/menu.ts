@@ -21,7 +21,7 @@ import { access, profiles, rights, setProfile, dropProfile, type Right } from '.
 import { atomic, free, home } from '../core/disk.ts';
 import { reactionSummary } from '../modules/reactions.ts';
 import type { Entry } from '../modules/browse.ts';
-import { conversations, accountBlock, historyWindow, wrap } from './terminal.ts';
+import { conversations, accountBlock, historyWindow, whatToKeep, wrap } from './terminal.ts';
 import { uploadFile } from './cli.ts';
 import type { Api } from './api.ts';
 const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : path.resolve(p));
@@ -341,7 +341,9 @@ export async function menu(api: Api) {
   }
   async function configure() {
     const a = await account();
-    const choice = (await ask('[R] Rename alias  [S] Storage  [Enter] Cancel: ')).toLowerCase();
+    const chats = a.provider === 'email' ? '' : '[K] What to keep  ';
+    const choice = (await ask('[R] Rename alias  [S] Storage  ' + chats + '[Enter] Cancel: ')).toLowerCase();
+    if (chats && choice === 'k') return whatToKeep(a, ask, call);
     if (choice === 'r') {
       const id = await newAlias();
       if (!id) return;

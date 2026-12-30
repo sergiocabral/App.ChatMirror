@@ -454,6 +454,31 @@ test('a large cleanup lets the rest of the program work', async (t) => {
   );
 });
 
+test('many files leave in parts, so the rest of the program works', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  m.ingest(a, msg);
+  await m.flushAll(a);
+  const folder = path.join(a.root, 'gone');
+  fs.mkdirSync(folder);
+  for (let n = 0; n < 400; n++) {
+    fs.writeFileSync(path.join(folder, n + '.txt'), 'x');
+    store.run('INSERT INTO garbage VALUES(?,?)', a.id, 'gone/' + n + '.txt');
+  }
+  const left: number[] = [];
+  let working = true;
+  const other = () => {
+    if (!working) return;
+    left.push(fs.readdirSync(folder).length);
+    setImmediate(other);
+  };
+  setImmediate(other);
+  await m.flushAll(a);
+  working = false;
+  assert.ok(left.filter((n) => n > 0 && n < 400).length > 3);
+  assert.deepEqual(fs.readdirSync(folder), []);
+  assert.deepEqual(store.all('SELECT * FROM garbage'), []);
+});
+
 test('a deletion that names no chat never reaches a channel', (t) => {
   const { a, m, msg } = setup(t);
   for (const id of ['1', '-10012', '-13']) m.ingest(a, { ...msg, chat: { id, name: 'Chat ' + id }, id: '5' });

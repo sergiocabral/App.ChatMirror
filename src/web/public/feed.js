@@ -60,6 +60,7 @@ const later = (node) => setTimeout(() => node.isConnected && nearby.observe(node
 // What happened to a file that is not here.
 function missing({ media: { removed, error }, download }) {
   if (removed) return 'Removed from this archive.';
+  if (download === 'skipped') return 'Not downloaded, as chosen.';
   if (download === 'gone')
     return error === 'too old, it may still open on the phone'
       ? 'Too old for WhatsApp. It may still open on the phone.'
@@ -86,16 +87,21 @@ function media(account, m) {
   };
   const line = row(icon('file'), el('span', 'filename', file.name), file.size > 0 && muted(bytes(file.size)));
   if (!file.file) {
-    const waits = file.error === 'waiting for the phone';
-    const ask = button(
-      waits ? 'Ask now' : 'Try again',
-      async () => {
-        await call('attachments.retry', { account, chat: m.chat.id, message: m.id });
-        toast(waits ? 'The phone is asked for this file first.' : 'The file was asked for again.');
-      },
-      'text-btn',
-    );
-    return stack(line, row(muted(missing(m)), !file.removed && (waits || m.download === 'failed') && ask));
+    const asks = {
+      skipped: ['Download', 'The file is on its way.'],
+      failed: ['Try again', 'The file was asked for again.'],
+      phone: ['Ask now', 'The phone is asked for this file first.'],
+    }[file.error === 'waiting for the phone' ? 'phone' : m.download];
+    const ask = ([label, said]) =>
+      button(
+        label,
+        async () => {
+          await call('attachments.retry', { account, chat: m.chat.id, message: m.id });
+          toast(said);
+        },
+        'text-btn',
+      );
+    return stack(line, row(muted(missing(m)), !file.removed && asks && ask(asks)));
   }
   line.append(tool('Download ' + file.name, 'download', save));
   if (!viewable.test(file.mime)) return line;

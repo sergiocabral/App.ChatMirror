@@ -94,6 +94,66 @@ test('a long interruption in a busy channel is read again', async (t) => {
   assert.equal(status().issue, '');
 });
 
+test('a choice in the middle of an import leaves the rest for another day', async (t) => {
+  const { server, sessions, account, status, saved } = await telegram(t);
+  const messages = Array.from({ length: 250 }, (_, n) => ({
+    id: 250 - n,
+    at: now - (n + 1) * 3600000,
+    text: 'Item ' + (250 - n),
+  }));
+  const group = { id: 601, name: 'Neighbours', group: 'chat' as const, messages };
+  server.people = [group];
+  const api = new Api(sessions);
+  const keep = (keep: string, confirmation?: string) =>
+    api.call('owner', 'chats.keep', { account: 'demo', kind: 'group', keep, confirmation }) as any;
+  void sessions.connect(account());
+  await until(() => saved().length > 0);
+  await keep('nothing', (await keep('nothing')).confirmation);
+  await until(() => !status().syncing);
+  const some = saved().length;
+  assert.ok(some < 250);
+  // It is not read to the end for nothing.
+  assert.ok(server.calls.filter((c) => c === 'messages.getHistory 601').length < 3);
+  await keep('everything');
+  sessions.tick();
+  await until(() => saved().length === 250);
+});
+
+test('a chat that keeps nothing is not read, and what it missed comes after another choice', async (t) => {
+  const { server, sessions, account, status, saved, store } = await telegram(t);
+  const item = (id: number, days: number) => ({ id, at: now - days * dayMs, text: 'Item ' + id });
+  const group = { id: 601, name: 'Neighbours', group: 'chat' as const, messages: [item(1, 9)] };
+  server.people = [group];
+  await sessions.connect(account());
+  await until(() => saved().length === 1 && !status().syncing);
+  // That was eight days ago.
+  store.run('UPDATE history SET until=?', now - 8 * dayMs);
+  const api = new Api(sessions);
+  const keep = (keep: string, confirmation?: string) =>
+    api.call('owner', 'chats.keep', { account: 'demo', kind: 'group', keep, confirmation }) as any;
+  await keep('nothing', (await keep('nothing')).confirmation);
+  server.push(group, 2, 'Item 2');
+  server.push({ id: 77, name: 'Sam', messages: [] }, 20, 'Hello');
+  await until(() => saved().includes('Hello'));
+  assert.deepEqual(saved(), ['Item 1', 'Hello']);
+  group.messages = [item(4, 0), item(3, 5), item(2, 7), item(1, 9)];
+  const running = sessions.clients.get('demo')!;
+  const reads = async () => {
+    server.calls = [];
+    sessions.tick();
+    await until(() => server.calls.some((c) => c.startsWith('messages.getDialogs')) && !running.history);
+    return server.calls.filter((c) => c === 'messages.getHistory 601').length;
+  };
+  running.again = 0;
+  assert.equal(await reads(), 0);
+  assert.deepEqual(saved(), ['Item 1', 'Hello']);
+  // The next look at the history does not wait for anything else.
+  await keep('text');
+  assert.ok((await reads()) > 0);
+  assert.deepEqual(saved().sort(), ['Hello', 'Item 1', 'Item 2', 'Item 3', 'Item 4']);
+  assert.equal(status().issue, '');
+});
+
 test('protected content stays out, and only a new text counts as an edit', async (t) => {
   const { server, sessions, account, status, store } = await telegram(t);
   const item = (id: number, text: string, more = {}) => ({ id, at: now - 1000 + id, text, more });

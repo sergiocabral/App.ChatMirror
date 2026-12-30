@@ -22,6 +22,7 @@ import {
 } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
 import { canonical, displayName, named, normalized, pairFor, verifiedTitle } from './addresses.ts';
+import { keepOf, leftOut, realign } from './keeping.ts';
 import { applyReaction } from './reactions.ts';
 import { mediaName, parsePage, render } from './transcript.ts';
 
@@ -128,6 +129,9 @@ export class Mirror {
     if (row && !displayName(row.name) && displayName(name))
       this.store.run('UPDATE chats SET name=? WHERE account=? AND chat=?', displayName(name), a.id, chat);
   }
+  keeps(a: Account, chat: Pick<Chat, 'id' | 'kind'>) {
+    return keepOf(this.store, a, canonical(this.store, a, chat.id), chat.kind);
+  }
   room(a: Account, id: string) {
     check(canonical(this.store, a, id) === id, 'Retired chat ID. Refresh chats list and use the current ID.');
     const c = this.store.one<Room>('SELECT * FROM chats WHERE account=? AND chat=?', a.id, id);
@@ -218,22 +222,28 @@ export class Mirror {
         (before.download === 'failed' ||
           !before.pointer ||
           signs ||
-          // It was given up, but now it has another address.
-          (before.download === 'gone' && pointer !== before.pointer));
+          // It was given up or left out, but now it has another address.
+          (['gone', 'skipped'].includes(before.download) && pointer !== before.pointer));
       if (same && v.media && (!old.media || refresh) && !old.deleted && !v.deleted) {
         const updated = record(this.row(a, v.chat.id, v.id)!);
         if (!this.cut(a, v.chat.id, 'media', before.at)) {
-          updated.media = v.media;
-          this.save(a, updated, pointer || null, 'pending', 0);
+          const wanted = before.download === 'pending' || this.keeps(a, v.chat) === 'everything';
+          updated.media = wanted ? v.media : { ...v.media, error: leftOut };
+          this.save(a, updated, pointer || null, wanted ? 'pending' : 'skipped', 0);
           this.settled(before);
         }
       }
       return;
     }
+    const keep = this.keeps(a, v.chat);
+    // Its name stays in the list, for whoever wants to choose again.
+    if (!before && keep === 'nothing') return this.contact(a, v.chat);
     const textCut = this.cut(a, v.chat.id, 'text', v.at);
     const mediaCut = this.cut(a, v.chat.id, 'media', v.at);
     if (textCut && (!v.media || mediaCut)) return;
+    const wanted = keep === 'everything';
     if (mediaCut && v.media) v.media = { name: 'Attachment', mime: '', removed: true };
+    else if (v.media && !wanted) v.media = { ...v.media, error: leftOut };
     this.store.tx(() => {
       if (before) this.drop(a, before);
       this.contact(a, v.chat);
@@ -248,7 +258,7 @@ export class Mirror {
           reactionHistory: old?.reactionHistory,
         },
         !mediaCut && v.media ? pointer || null : null,
-        v.media && !mediaCut ? 'pending' : '',
+        !v.media || mediaCut ? '' : wanted ? 'pending' : 'skipped',
         0,
       );
     });
@@ -266,7 +276,7 @@ export class Mirror {
   // False means the source message may still be in transit.
   react(a: Account, chat: string, id: string, change: ReactionChange) {
     const row = this.row(a, chat, id);
-    if (!row) return false;
+    if (!row) return this.keeps(a, { id: chat }) === 'nothing';
     chat = row.chat;
     if (
       change.type === 'actor' &&
@@ -412,6 +422,7 @@ export class Mirror {
  WHERE account=? AND json_extract(data,'$.media.file') IS NOT NULL`,
         a.id,
       );
+      realign(this.store, a, "'failed'");
     }
   }
   // True if there may be more pages to write.
@@ -419,16 +430,24 @@ export class Mirror {
     const s = this.store;
     this.present(a);
     this.warn(a);
-    const pending = s.all<{ path: string }>('SELECT path FROM garbage WHERE account=?', a.id);
-    for (const item of pending) {
-      fs.rmSync(filePath(a.root, item.path, true), { force: true });
-      s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, item.path);
-    }
+    // There may be thousands. What a failure leaves on the list is only missing the next time.
+    const files = s.all<{ path: string }>(
+      'SELECT path FROM garbage WHERE account=? LIMIT ?',
+      a.id,
+      limit < 0 ? -1 : 64,
+    );
+    for (const { path } of files) fs.rmSync(filePath(a.root, path, true), { force: true });
+    if (files.length)
+      s.tx(() => {
+        for (const { path } of files) s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, path);
+      });
     return this.writePages(a, limit, cleanup);
   }
-  // Every pending page, in steps that let the rest of the program run.
+  // Every pending page and file, in steps that let the rest of the program run.
   async flushAll(a: Account) {
-    while (this.store.one('SELECT 1 FROM pages WHERE account=? AND dirty=1 LIMIT 1', a.id)) {
+    const left = `SELECT 1 FROM pages WHERE account=? AND dirty=1
+ UNION ALL SELECT 1 FROM garbage WHERE account=? LIMIT 1`;
+    while (this.store.one(left, a.id, a.id)) {
       this.flush(a, 16, true);
       await turn();
     }
@@ -521,7 +540,8 @@ export class Mirror {
               delete m.media.file;
               m.media.error = 'missing';
             }
-            this.save(a, m, null, m.media && !stored && !m.media.removed ? 'failed' : '', stored?.size || 0);
+            const missing = this.keeps(a, chat) === 'everything' ? 'failed' : 'skipped';
+            this.save(a, m, null, m.media && !stored && !m.media.removed ? missing : '', stored?.size || 0);
           }
           this.store.run(
             'UPDATE pages SET dirty=0,size=? WHERE account=? AND chat=? AND day=?',
@@ -578,6 +598,8 @@ export class Mirror {
     }
     const m = record(r),
       media = m.media!;
+    // What a person asked for counts below zero, so it goes on being wanted after a failure.
+    const failed = r.tries < 0 ? -1 - r.tries : r.tries;
     const dir = this.dir(a, r.chat);
     directory(within(dir, 'attachments'));
     const relative = mediaName(m),
@@ -590,7 +612,7 @@ export class Mirror {
       if (fits)
         try {
           const chunks = await inTime(
-            client.download({ ...m, pointer: r.pointer || undefined }, r.tries),
+            client.download({ ...m, pointer: r.pointer || undefined }, failed || r.tries),
             patience.start,
           );
           const source = chunks[Symbol.asyncIterator]();
@@ -602,7 +624,8 @@ export class Mirror {
             for (;;) {
               const part = await inTime(source.next(), patience.chunk);
               if (part.done) break;
-              if (!isLive()) return now;
+              // The person may not want it anymore.
+              if (!isLive() || this.row(a, r.chat, r.id)?.download !== 'pending') return now;
               total += part.value.length;
               fits = this.holds(a, total, part.value.length, priorSize);
               if (!fits) break;
@@ -671,15 +694,14 @@ export class Mirror {
         settle(reason, 'pending');
         return now;
       }
-      const tries = Math.max(r.tries, 0),
-        // After so many silences, one failure of another kind changes nothing.
-        away = failure instanceof NoAnswer || tries > pauses.length,
-        pause = failure instanceof PublicError ? undefined : (away ? silences : pauses)[tries];
+      // After so many silences, one failure of another kind changes nothing.
+      const away = failure instanceof NoAnswer || failed > pauses.length,
+        pause = failure instanceof PublicError ? undefined : (away ? silences : pauses)[failed];
       settle(
         pause && failure instanceof NoAnswer ? failure.meanwhile : reasonOf(failure),
         pause ? 'pending' : failure instanceof Gone ? 'gone' : 'failed',
       );
-      if (pause) this.postpone(r, tries + 1, Date.now() + pause);
+      if (pause) this.postpone(r, r.tries + (r.tries < 0 ? -1 : 1), Date.now() + pause);
       else this.settled(r);
       if (failure instanceof Gone && failure.others)
         this.store.run('UPDATE attempts SET after=0 WHERE account=?', a.id);

@@ -14,9 +14,10 @@ import { listen } from '../src/interfaces/ipc.ts';
 import { filePath, sessionDir } from '../src/core/disk.ts';
 import { consolidate } from '../src/modules/consolidate.ts';
 import { observe } from '../src/modules/addresses.ts';
+import { choose, plan, type Choice } from '../src/modules/keeping.ts';
 import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { parsePage } from '../src/modules/transcript.ts';
-import { isoDay, type Message } from '../src/core/model.ts';
+import { isoDay, type Account, type Message } from '../src/core/model.ts';
 
 const phone = '12025550123@s.whatsapp.net',
   lid = '98765@lid',
@@ -235,6 +236,39 @@ test('fresh accounts bind verified pairs on first use and keep scoped or cleaned
   assert.match(consolidate(s, a).conflicts[0].reason, /cleanup/);
   const tg = s.add('tg', 'telegram', path.join(tmp, 'tg'), 0, 0);
   assert.throws(() => consolidate(s, tg), /WhatsApp/);
+});
+test('what to keep of a person follows to the other address, and the files with it', (t) => {
+  const { s, m, a, tmp } = fixture(t);
+  const pick = (a: Account, chat: string, choice: Choice) =>
+    choose(s, a, plan(s, a, { chats: [chat] }, choice));
+  const fresh = s.add('fresh', 'whatsapp', path.join(tmp, 'fresh'), 0, 0);
+  const keeps = (id: string) => m.keeps(fresh, { id });
+  m.contact(fresh, { id: phone, name: 'Example' });
+  pick(fresh, phone, 'nothing');
+  observe(s, fresh, phone, lid);
+  assert.deepEqual([keeps(phone), keeps(lid)], ['nothing', 'nothing']);
+  m.ingest(fresh, msg(phone, 'one'));
+  assert.equal(s.usage('fresh').messages, 0);
+  // This person changes the number. The choice for the current address prevails.
+  const other = '12025550199@s.whatsapp.net';
+  m.contact(fresh, { id: other, name: 'Example' });
+  pick(fresh, other, 'text');
+  observe(s, fresh, other, lid);
+  assert.deepEqual([keeps(other), keeps(lid)], ['nothing', 'nothing']);
+  assert.equal(s.all('SELECT * FROM keeping').length, 1);
+  // Two old conversations become one, with the queue that the choice asks for.
+  const media = { name: 'photo.jpg', mime: 'image/jpeg', size: 10 };
+  m.ingest(a, { ...msg(phone, 'left'), media, pointer: 'fake' });
+  m.ingest(a, { ...msg(lid, 'waits'), media, pointer: 'fake' });
+  pick(a, phone, 'text');
+  assert.equal(m.row(a, lid, 'waits')!.download, 'pending');
+  m.flush(a, -1);
+  assert.ok(consolidate(s, a, consolidate(s, a).confirmation).applied);
+  assert.deepEqual(
+    ['left', 'waits'].map((id) => m.row(a, lid, id)!.download),
+    ['skipped', 'skipped'],
+  );
+  assert.equal(m.keeps(a, { id: lid }), 'text');
 });
 test('local maintenance locks out concurrent sync and confirmation survives a process restart', async (t) => {
   const { s, m, a } = fixture(t);

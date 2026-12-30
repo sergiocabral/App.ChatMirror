@@ -29,6 +29,7 @@ import {
   tool,
 } from './ui.js';
 import { badge } from './accounts.js';
+import { chooseFor, keeps } from './keeping.js';
 import { day, fileWord, folded, highlight, messageFeed, places, snippet, stamp } from './feed.js';
 import {
   cancel,
@@ -229,13 +230,16 @@ export function conversation({ account, accounts, main, open, home, manage, chos
       found = { query, hits, rows: [...known, ...part.slice(0, 30)], more: part.length > 30 };
     }
     listed = { query, rows, news, more };
-    // Someone new gets a name after the first message.
     const now = rows.find(isOpen);
-    if (now && now.label !== chat.label) {
-      chat = { ...chat, label: now.label, kind: now.kind };
-      drawHead();
-      chosen(chat);
-    }
+    if (now) learn(now);
+  }
+  // Someone new gets a name after the first message, and what a chat keeps may change anywhere.
+  function learn({ label, kind, keep }) {
+    if (label === chat.label && keep === chat.keep) return;
+    chat = { ...chat, label, kind, keep };
+    drawHead();
+    controls();
+    chosen(chat);
   }
   function drawList() {
     if (!listed) return;
@@ -455,7 +459,14 @@ export function conversation({ account, accounts, main, open, home, manage, chos
     arrange(statusArea, offline ? [badge(current)] : []);
     // Writing never stops because the connection dropped for a moment.
     send.disabled = offline;
-    tell(notice, offline ? 'Not connected. You can write now and send later.' : '');
+    tell(
+      notice,
+      offline
+        ? 'Not connected. You can write now and send later.'
+        : chat?.keep === 'nothing'
+          ? 'New messages are not saved, as chosen for this chat.'
+          : '',
+    );
   }
   // On a phone this would bring the keyboard up.
   const goOn = () => touch.matches || text.focus();
@@ -692,15 +703,45 @@ export function conversation({ account, accounts, main, open, home, manage, chos
   head.classList.add('thread-head');
   function drawHead() {
     const { label, kind } = chat;
-    const details = () =>
-      modal(
-        'Conversation',
-        stack(
-          el('strong', '', chat.label),
-          muted(chat.kind + ' · ' + current.id),
-          field('Address for the terminal and other programs', el('code', 'copy', place(chat))),
-        ),
-      );
+    const details = () => {
+      const body = stack(),
+        asked = chat.id;
+      const draw = () =>
+        pieces(body, [
+          ['name', chat.label, () => el('strong', '', chat.label)],
+          ['kind', 1, () => muted(chat.kind + ' · ' + current.id)],
+          [
+            'keep',
+            !receiveOnly && !!asked && [chat.keep],
+            () =>
+              el(
+                'div',
+                'field',
+                el('span', '', 'What to keep'),
+                button(
+                  keeps[chat.keep] ?? 'Choose',
+                  (here) => chooseFor(current, asked, saved, here),
+                  'choice',
+                  'storage',
+                ),
+              ),
+          ],
+          [
+            'address',
+            1,
+            () => field('Address for the terminal and other programs', el('code', 'copy', place(chat))),
+          ],
+        ]);
+      const saved = async () => {
+        const args = { account: key, chat: asked };
+        const [now] = (await call('chats.usage', args)).rows;
+        if (dead || !now || chat?.id !== asked) return;
+        learn({ ...chat, keep: now.keep });
+        draw();
+      };
+      draw();
+      modal('Conversation', body);
+    };
     pieces(head, [
       ['back', 1, () => tool('Back to chats', 'back', leave, 'mobile')],
       ['face', [label, kind], () => avatar(label, kind)],

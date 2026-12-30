@@ -1,5 +1,6 @@
-import type { Entry, View } from '../modules/browse.ts';
-import { clean, dayMs, isoDay } from '../core/model.ts';
+import type { Entry, TypeUse, Use, View } from '../modules/browse.ts';
+import type { Keep, Kind } from '../modules/keeping.ts';
+import { clean, dayMs, isoDay, type Account } from '../core/model.ts';
 import type { Sessions } from '../core/sessions.ts';
 
 export function wrap(text: string, columns = process.stdout.columns || 80, indent = '') {
@@ -38,6 +39,7 @@ export function accountBlock(r: Status, columns = process.stdout.columns || 80) 
           r.waitingForPhone && r.waitingForPhone + ' of them wait for the phone',
           r.failed + ' failed',
           r.gone && r.gone + ' no longer available',
+          r.skipped && r.skipped + ' left out by choice',
         ]
           .filter(Boolean)
           .join(', '),
@@ -128,6 +130,137 @@ export async function conversations(
     } else if (/^[1-9]\d?$/.test(key) && rows[Number(key) - 1]) {
       // The chosen ID comes from this exact page, even during a live import.
       await open(rows[Number(key) - 1], ids);
+    }
+  }
+}
+
+function bytes(n: number) {
+  let i = 0;
+  for (; n >= 1024 && i < 4; i++) n /= 1024;
+  return Number(n.toFixed(n < 10 ? 1 : 0)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
+}
+const typeNames: Record<Kind, [one: string, many: string]> = {
+  direct: ['Direct', 'Direct chats'],
+  group: ['Group', 'Groups'],
+  supergroup: ['Supergroup', 'Supergroups'],
+  channel: ['Channel', 'Channels'],
+};
+const keepNames: Record<Keep, string> = { everything: 'everything', text: 'text only', nothing: 'nothing' };
+// The lines of a list that a person typed, such as 1,3-5.
+export function picked(typed: string, last: number) {
+  const lines = new Set<number>();
+  for (const part of typed.split(',')) {
+    const [, first, end = first] = /^\s*(\d{1,3})\s*(?:-\s*(\d{1,3})\s*)?$/.exec(part) ?? [];
+    if (!first || +first < 1 || +end > last || +first > +end) return [];
+    for (let n = +first; n <= +end; n++) lines.add(n);
+  }
+  return [...lines];
+}
+const space = (r: Use | TypeUse) =>
+  [
+    r.bytes && bytes(r.bytes) + ' here',
+    r.missing && bytes(r.missingBytes) + ' not here',
+    r.messages ? `you wrote ${r.mine} of ${r.messages}` : 'No messages',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+export function useLine(r: Use | TypeUse, number: number, columns = process.stdout.columns || 80) {
+  const [one, many] = typeNames[r.kind];
+  const [title, kept] =
+    'label' in r
+      ? [r.label, one + ' · ' + keepNames[r.keep] + (r.own ? ', chosen for this chat' : '')]
+      : [many, keepNames[r.keep]];
+  return [
+    wrap(number + '  ' + title, columns),
+    wrap(kept, columns, '   '),
+    wrap(space(r), columns, '   '),
+  ].join('\n');
+}
+type Usage = { types: TypeUse[]; total: number; rows: Use[] };
+type Files = { files: number; bytes: number };
+type Choosing = { warning?: string; confirmation: string | null; queued: Files; leftOut: Files; here: Files };
+type Release = Files & { again: boolean; confirmation: string | null };
+// Choose what the chats of an account keep, one by one, several at once or by type.
+export async function whatToKeep(
+  { id: account }: Pick<Account, 'id'>,
+  ask: (prompt: string) => Promise<string>,
+  call: (op: string, args: Record<string, unknown>) => Promise<unknown>,
+  print: (text: string) => void = console.log,
+) {
+  const limit = 8;
+  const files = (f: Files) => f.files + (f.files === 1 ? ' file (' : ' files (') + bytes(f.bytes) + ')';
+  async function choose(scope: { chat: string[] } | { kind: string }) {
+    const own = 'chat' in scope ? '[L] Like the type  ' : '';
+    const answer = await ask('[E] Everything  [T] Text only  [N] Nothing  ' + own + '[Enter] Cancel: ');
+    const keep = { e: 'everything', t: 'text', n: 'nothing', l: own && 'default' }[
+      answer.trim().toLowerCase()
+    ];
+    if (!keep) return;
+    const args = { account, ...scope, keep };
+    let done = (await call('chats.keep', args)) as Choosing;
+    if (done.confirmation) {
+      print(wrap(done.warning!));
+      if (!/^(y|yes)$/i.test((await ask('Continue? [y/N] ')).trim())) return;
+      done = (await call('chats.keep', { ...args, confirmation: done.confirmation })) as Choosing;
+    }
+    print(
+      [
+        'Saved.',
+        done.leftOut.files && files(done.leftOut) + ' left the queue.',
+        done.queued.files && files(done.queued) + ' entered the queue.',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+    if (!done.here.files) return;
+    const plan = (await call('attachments.release', { account, ...scope })) as Release;
+    if (!plan.confirmation) return;
+    print(
+      wrap(
+        'These chats still have ' +
+          files(plan) +
+          ' here. Once deleted, ' +
+          (plan.again
+            ? 'you can ask Telegram for each one again, while it keeps them.'
+            : 'WhatsApp does not send them again.'),
+      ),
+    );
+    if ((await ask('Type ' + account + ' to delete them, or Enter to keep them: ')).trim() !== account)
+      return;
+    await call('attachments.release', { account, ...scope, confirmation: plan.confirmation });
+    print('Deleted ' + files(plan) + '.');
+  }
+  let query = '',
+    offset = 0;
+  for (;;) {
+    const args = { account, query: query || undefined, offset, limit };
+    const { types, rows, total } = (await call('chats.usage', args)) as Usage;
+    if (!rows.length && offset) {
+      offset = Math.max(0, offset - limit);
+      continue;
+    }
+    print('\n' + wrap('What to keep / ' + account + (query ? ' / Search · ' + clean(query) : '')));
+    print(wrap(types.map((r) => typeNames[r.kind][1] + ': ' + keepNames[r.keep]).join(' · ')));
+    print(`Page ${offset / limit + 1} of ${Math.max(1, Math.ceil(total / limit))} · Largest first`);
+    if (!rows.length) print('No matches.');
+    rows.forEach((row, i) => print(useLine(row, i + 1)));
+    if (rows.length) print('[1-' + rows.length + '] Choose for chats, such as 2 or 1,3-5');
+    print('[T] Choose for a type  [/] Search');
+    print('[N] Next  [P] Previous  [B] Back');
+    const key = (await ask('> ')).trim().toLowerCase();
+    if (key === 'b' || !key) return;
+    if (key === 'n' && offset + limit < total) offset += limit;
+    else if (key === 'p' && offset) offset -= limit;
+    else if (key === '/') {
+      query = (await ask('Name or phone: ')).trim();
+      offset = 0;
+    } else if (key === 't') {
+      types.forEach((type, i) => print(useLine(type, i + 1)));
+      const type = types[Number(await ask('[1-' + types.length + '] Choose  [Enter] Cancel: ')) - 1];
+      if (type) await choose({ kind: type.kind });
+    } else {
+      const lines = picked(key, rows.length);
+      if (lines.length) await choose({ chat: lines.map((n) => rows[n - 1].id) });
     }
   }
 }

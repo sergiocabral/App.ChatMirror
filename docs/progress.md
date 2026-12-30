@@ -77,3 +77,13 @@
 - A message with the ID of an older one from somebody else no longer puts its file there.
 - A large file no longer waits for the space of small ones that the limit of their own account will not let in.
 - Tested with a synthetic WhatsApp server. The cases cover expired addresses, deleted files, copies with another key, late answers, damaged downloads and dropped connections.
+
+## 1.7.0
+
+- Added [what to keep](./operations.md#what-to-keep), for each type of chat and for each chat: everything, only the text, or nothing. Before, one large channel could ask for terabytes, and the only way out was a limit for the whole account. Nothing changes until somebody chooses.
+- A chat that keeps only text shows the name and size of each file, and one comes when a person asks for it. The files that nobody asked for leave the queue, and another choice brings them back.
+- Of a chat that keeps nothing, no new message is saved. After another choice, the Telegram import reads what arrived in the meantime. WhatsApp cannot repeat it, and every screen warns before.
+- Added `chats.usage`, `chats.keep` and `attachments.release` to the terminal, CLI, RPC, MCP and web interface, under the existing permissions. The page and the menu show where the space goes, the largest first, and offer to delete the files that a chat no longer keeps.
+- The choice follows a person from the phone address to the linked ID, and an account to its new name. After a version that ignores it, the queue follows the choice again.
+- Many files leave the disk in small parts. Before, deleting thousands of them at once stopped the whole program for some seconds.
+- The new table is ignored by earlier versions, so an update can be undone. Tested with fake providers, a synthetic Telegram server and Chromium at desktop and phone sizes, including slow answers and keyboard use.

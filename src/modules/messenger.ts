@@ -42,10 +42,11 @@ function finish(m: Mirror, a: Account, request: string, status: string, result: 
 function accept(m: Mirror, a: Account, request: string, sent: Sent) {
   const { store } = m;
   return store.tx(() => {
-    const kept = !sent.temporary && store.account(a.id).active !== -1;
+    let kept = !sent.temporary && store.account(a.id).active !== -1;
     try {
       // Sending to a new person is when WhatsApp tells the other address, which their answer uses.
       relate(store, a, [sent.chat.id]);
+      kept &&= m.keeps(a, sent.chat) !== 'nothing';
       // Use the very same ingestion path as an incoming event. Echoes deduplicate on the provider ID.
       if (kept) m.ingest(a, sent);
     } catch {

@@ -2,10 +2,11 @@ import { hash } from '../core/disk.ts';
 import { clean, fold, type Account } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
 import { named } from './addresses.ts';
+import { chosen, kindOf, offered, type Keep, type Kind } from './keeping.ts';
 import { inOrder, record, type Row } from './mirror.ts';
 
 type Contact = { id: string; name: string; phone: string | null; kind: string | null; last: number | null };
-export type Entry = { id: string; label: string; kind: string; last: number | null };
+export type Entry = { id: string; label: string; kind: string; last: number | null; keep: Keep };
 export type View = 'recent' | 'contacts' | 'all';
 
 function title(row: Contact) {
@@ -45,7 +46,8 @@ export function entries(s: Store, account: string, allowed?: string[]) {
     const name = fold(title(row));
     counts.set(name, (counts.get(name) ?? 0) + 1);
   }
-  const used = new Set<string>();
+  const used = new Set<string>(),
+    known = chosen(s, account);
   return rows.map((row) => {
     const name = title(row);
     let label = name || 'Unnamed chat';
@@ -56,9 +58,23 @@ export function entries(s: Store, account: string, allowed?: string[]) {
       label += ' · ' + suffix.slice(0, n);
     }
     used.add(fold(label));
-    const entry: Entry = { id: row.id, label, kind: kind(row), last: row.last };
-    return { entry, name: fold(name), phone: row.phone?.replace(/\D/g, '') ?? '' };
+    const type = kindOf(row.id, row.kind),
+      own = known.get(row.id);
+    const keep = own ?? known.get(type) ?? 'everything';
+    const entry: Entry = { id: row.id, label, kind: kind(row), last: row.last, keep };
+    return { entry, name: fold(name), phone: row.phone?.replace(/\D/g, '') ?? '', type, own: !!own };
   });
+}
+// Which of them a person looks for, by name or phone, and whether the name is exactly this one.
+function search(query: string) {
+  const words = fold(query).split(/\s+/).filter(Boolean),
+    whole = words.join(' ');
+  const digits = /^[+\d\s().-]+$/.test(query) ? query.replace(/\D/g, '') : '';
+  return {
+    found: ({ name, phone }: { name: string; phone: string }) =>
+      words.every((word) => name.includes(word)) || (!!digits && phone.includes(digits)),
+    exact: ({ name }: { name: string }) => !!whole && name === whole,
+  };
 }
 export function browseChats(
   s: Store,
@@ -69,19 +85,60 @@ export function browseChats(
   offset: number,
   limit: number,
 ) {
-  const words = fold(query).split(/\s+/).filter(Boolean),
-    whole = words.join(' ');
-  const digits = /^[+\d\s().-]+$/.test(query) ? query.replace(/\D/g, '') : '';
-  const found = entries(s, account, allowed)
-    .filter(
-      ({ entry: { last }, name, phone }) =>
-        (view === 'all' || (view === 'recent') === (last !== null)) &&
-        (words.every((word) => name.includes(word)) || (!!digits && phone.includes(digits))),
-    )
+  const { found, exact } = search(query);
+  const rows = entries(s, account, allowed)
+    .filter((r) => (view === 'all' || (view === 'recent') === (r.entry.last !== null)) && found(r))
     // Whoever has exactly this name comes first.
-    .sort((a, b) => (whole ? Number(b.name === whole) - Number(a.name === whole) : 0))
+    .sort((a, b) => Number(exact(b)) - Number(exact(a)))
     .map((r) => r.entry);
-  return { total: found.length, rows: found.slice(offset, offset + limit) };
+  return { total: rows.length, rows: rows.slice(offset, offset + limit) };
+}
+const none = { messages: 0, mine: 0, files: 0, bytes: 0, missing: 0, missingBytes: 0 };
+type Counts = typeof none;
+// One chat, with whether the choice is its own or the one for its type.
+export type Use = Counts & { id: string; label: string; kind: Kind; keep: Keep; own: boolean };
+export type TypeUse = Counts & { kind: Kind; keep: Keep; chats: number };
+// What each type and each chat keep and the space of their files, the largest first. A file that is not here
+// counts the same, so a choice does not change the order. Contacts without messages only come with a search.
+export function chatUsage(
+  s: Store,
+  a: Account,
+  allowed: string[] | undefined,
+  { chat, query = '', offset, limit }: { chat?: string; query?: string; offset: number; limit: number },
+) {
+  const away = "download IN ('pending','failed','skipped')";
+  const counts = new Map(
+    s
+      .all<Counts & { id: string }>(
+        `SELECT chat id,count(*) messages,count(*) FILTER(WHERE json_extract(data,'$.mine')) mine,
+ count(*) FILTER(WHERE bytes>0) files,sum(bytes) bytes,count(*) FILTER(WHERE ${away}) missing,
+ coalesce(sum(json_extract(data,'$.media.size')) FILTER(WHERE ${away}),0) missingBytes
+ FROM messages WHERE account=?${chat ? ' AND chat=?' : ''} GROUP BY chat`,
+        ...(chat ? [a.id, chat] : [a.id]),
+      )
+      .map((r) => [r.id, r]),
+  );
+  const known = chosen(s, a.id),
+    all = entries(s, a.id, allowed),
+    { found } = search(query);
+  const types = offered[a.provider].map((kind) => {
+    const type: TypeUse = { kind, keep: known.get(kind) ?? 'everything', chats: 0, ...none };
+    for (const r of all) {
+      const its = r.type === kind && counts.get(r.entry.id);
+      if (!its) continue;
+      type.chats++;
+      for (const key of Object.keys(none) as (keyof Counts)[]) type[key] += its[key];
+    }
+    return type;
+  });
+  const weight = (r: Use) => r.bytes + r.missingBytes;
+  const rows = all
+    .filter((r) => (chat ? r.entry.id === chat : found(r) && (query || r.entry.last !== null || r.own)))
+    .map(({ entry: { id, label, keep }, type: kind, own }): Use => {
+      return { ...(counts.get(id) ?? none), id, label, kind, keep, own };
+    })
+    .sort((x, y) => weight(y) - weight(x) || y.messages - x.messages);
+  return { types, total: rows.length, rows: rows.slice(offset, offset + limit) };
 }
 // How many messages from others arrived in each of these chats after a time. A hundred is enough to know.
 export function news(s: Store, account: string, since: Record<string, number>) {

@@ -45,6 +45,8 @@ const allowed = new Set([
   'accounts.rename',
   'accounts.remove',
   'chats.browse',
+  'chats.usage',
+  'chats.keep',
   'messages.search',
   'messages.send',
   'messages.reply',
@@ -52,6 +54,7 @@ const allowed = new Set([
   'messages.delete',
   'attachments.upload',
   'attachments.retry',
+  'attachments.release',
   'sync.pause',
   'sync.resume',
   'sync.history',
@@ -68,6 +71,7 @@ const files = new Map([
   ['/chat.js', 'text/javascript'],
   ['/accounts.js', 'text/javascript'],
   ['/feed.js', 'text/javascript'],
+  ['/keeping.js', 'text/javascript'],
   ['/outbox.js', 'text/javascript'],
   ['/profiles.js', 'text/javascript'],
   ['/visits.js', 'text/javascript'],
@@ -100,8 +104,11 @@ class Panel {
     const named = (key: unknown) => store.accounts().find((a) => keyOf(a) === key)?.id ?? String(key);
     if ('account' in args) args = { ...args, account: named(args.account) };
     // WhatsApp may tell the current address of a conversation while it is open.
-    if (typeof args.account === 'string' && typeof args.chat === 'string')
-      args = { ...args, chat: canonical(store, store.account(args.account), args.chat) };
+    if (typeof args.account === 'string' && args.chat) {
+      const a = store.account(args.account);
+      const current = (chat: unknown) => (typeof chat === 'string' ? canonical(store, a, chat) : chat);
+      args = { ...args, chat: Array.isArray(args.chat) ? args.chat.map(current) : current(args.chat) };
+    }
     if (allowed.has(op)) {
       const result = await this.api.call('owner', op, args);
       if (op === 'chats.browse') {

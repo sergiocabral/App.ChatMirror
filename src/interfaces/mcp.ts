@@ -24,6 +24,7 @@ export async function mcp(profile: string) {
             method === 'chats.map',
           destructiveHint: [
             'cleanup.confirm',
+            'attachments.release',
             'messages.delete',
             'accounts.remove',
             'accounts.rename',
