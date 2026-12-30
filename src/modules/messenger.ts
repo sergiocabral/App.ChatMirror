@@ -2,6 +2,7 @@ import { hash } from '../core/disk.ts';
 import {
   check,
   fold,
+  PublicError,
   Refused,
   target as recipient,
   Uncertain,
@@ -14,6 +15,7 @@ import { asChat, inOrder, record, type Mirror, type Row } from './mirror.ts';
 import { canonical, displayName, named } from './addresses.ts';
 import { relate } from './keeping.ts';
 import { browseChats } from './browse.ts';
+import { asEmoji, usual } from './reactions.ts';
 import { Transfers } from './transfer.ts';
 import type { Sessions } from '../core/sessions.ts';
 
@@ -77,6 +79,8 @@ export class Messenger {
   files: Transfers;
   // The provider has these, and the disk had no room for the note about them.
   private owed = new Map<string, Sent>();
+  // The last reaction on its way to each message.
+  private reacting = new Map<string, Promise<unknown>>();
   constructor(sessions: Sessions) {
     this.sessions = sessions;
     this.files = new Transfers(sessions.m);
@@ -265,5 +269,42 @@ export class Messenger {
     }
     this.sessions.wake(a.id);
     return { status: 'accepted', ...result };
+  }
+  // The emojis that a chat takes as a reaction, the most used first.
+  async reactions(a: Account, chat: string) {
+    check(a.provider !== 'email', 'Email accounts only receive.');
+    const to = asChat(this.sessions.m.room(a, chat));
+    const taken = (await this.sessions.client(a).reactions!(to))?.map((emoji) => asEmoji(emoji) ?? emoji);
+    if (!taken) return { emojis: usual, any: true };
+    const [first, others] = [
+      usual.filter((emoji) => taken.includes(emoji)),
+      taken.filter((emoji) => !usual.includes(emoji)),
+    ];
+    return { emojis: [...first, ...others], any: false };
+  }
+  async react(a: Account, chat: string, message: string, typed: string) {
+    check(a.provider !== 'email', 'Email accounts only receive.');
+    const emoji = typed === 'none' ? null : asEmoji(typed);
+    check(emoji !== undefined, 'Use one emoji, or the word none to remove your reaction.');
+    const m = this.sessions.m.message(a, chat, message);
+    check(!m.deleted, 'Cannot react to a deleted message.');
+    // Its reactions are not kept here anymore either.
+    check(!m.trimmed, 'A cleanup removed the text of this message, so it takes no reactions from here.');
+    // One at a time, so that the last one that a person chose is also the last one to arrive.
+    const key = JSON.stringify([a.id, m.chat.id, m.id]);
+    const turn = Promise.resolve(this.reacting.get(key)).then(() => this.sessions.client(a).react!(m, emoji));
+    const over = turn
+      .catch(() => {})
+      .then(() => {
+        if (this.reacting.get(key) === over) this.reacting.delete(key);
+      });
+    this.reacting.set(key, over);
+    await turn.catch((error) => {
+      // Unlike a message, a reaction may be sent again without a doubt.
+      throw error instanceof PublicError && !(error instanceof Uncertain)
+        ? error
+        : new PublicError('Nobody confirmed this reaction. Try again.');
+    });
+    return { chat, message, emoji };
   }
 }

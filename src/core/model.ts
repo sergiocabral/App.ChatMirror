@@ -116,7 +116,7 @@ export type Hooks = {
   covered: (chat: string, since: number, until?: number) => void;
   // False for a chat of which the person keeps nothing, so there is no need to read it.
   wanted: (chat: string) => boolean;
-  get: (chat: string, id: string) => Message | undefined;
+  get: (chat: string, id: string) => RecordData | undefined;
   // Email only. Compare the archive with every ID in the inbox and return the complete ones.
   inbox: (ids: Set<string>) => Set<string>;
   // Email only. Whether a local cleanup covers everything in an email, so there is no need to read it.
@@ -149,6 +149,10 @@ export interface Client {
   download(m: Message, tries?: number): Promise<Readable | AsyncIterable<Uint8Array>>;
   // A person wants the files that were given up.
   askAgain?(): void;
+  // The emojis that a chat takes as a reaction. Undefined means any emoji.
+  reactions?(chat: Chat): Promise<string[] | undefined>;
+  // Take the own reaction away, or put this one in its place. Once accepted, it also comes through the hook.
+  react?(m: Message, emoji: string | null): Promise<void>;
   close(logout: boolean): Promise<void>;
 }
 export type Factory = (account: Account, dir: string, hooks: Hooks) => Promise<Client>;

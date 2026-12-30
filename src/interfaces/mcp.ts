@@ -21,7 +21,7 @@ export async function mcp(profile: string) {
           readOnlyHint:
             ['read', 'download'].includes(action.right) ||
             method.endsWith('.preview') ||
-            method === 'chats.map',
+            ['chats.map', 'chats.reactions'].includes(method),
           destructiveHint: [
             'cleanup.confirm',
             'attachments.release',

@@ -62,8 +62,16 @@ const member = user(7, 'Ana');
 type Conn = { socket: Socket; buffer: Buffer; tagged?: boolean; session?: Buffer };
 type Failure = { code: number; text: string };
 // The last field of a message has whatever else Telegram says about it.
-type Item = { id: number; at: number; text: string; more?: object };
-type Person = { id: number; name: string; messages: Item[]; group?: 'chat' | 'channel'; protected?: boolean };
+type Item = { id: number; at: number; text: string; others?: string[]; mine?: string; more?: object };
+type Person = {
+  id: number;
+  name: string;
+  messages: Item[];
+  group?: 'chat' | 'channel';
+  protected?: boolean;
+  // The reactions that a group takes. Without a list, every one.
+  takes?: string[];
+};
 const peerOf = ({ id, group }: Person) =>
   group === 'channel'
     ? { _: 'peerChannel', channelId: id }
@@ -82,13 +90,37 @@ const around = (list: Person[]) => ({
   users: [self, member, ...list.filter((p) => !p.group).map(entity)],
   chats: list.filter((p) => p.group).map(entity),
 });
-const record = (from: Person, { id, at, text, more }: Item) => ({
+// What everyone thinks of a message. Telegram leaves this out when nobody reacted.
+function opinions({ others = [], mine }: Item) {
+  const all = mine ? [...others, mine] : others;
+  const results = [...new Set(all)].map((emoticon) => ({
+    _: 'reactionCount',
+    reaction: { _: 'reactionEmoji', emoticon },
+    count: all.filter((other) => other === emoticon).length,
+    chosenOrder: emoticon === mine ? 0 : undefined,
+  }));
+  return { _: 'messageReactions', results };
+}
+const record = (from: Person, { id, at, text, more, ...item }: Item) => ({
   _: 'message',
   id,
   fromId: from.group ? { _: 'peerUser', userId: member.id } : peerOf(from),
   peerId: peerOf(from),
   date: seconds(at),
   message: text,
+  reactions: item.others?.length || item.mine ? opinions({ id, at, text, ...item }) : undefined,
+  ...more,
+});
+const nothing = { _: 'documentEmpty', id: Long.fromNumber(1) };
+const available = (reaction: string, more = {}) => ({
+  _: 'availableReaction',
+  reaction,
+  title: reaction,
+  staticIcon: nothing,
+  appearAnimation: nothing,
+  selectAnimation: nothing,
+  activateAnimation: nothing,
+  effectAnimation: nothing,
   ...more,
 });
 
@@ -115,6 +147,12 @@ export class TelegramServer {
   fail: (method: string, peer?: number) => Failure | undefined = () => undefined;
   // Messages that Telegram deletes by itself after this time.
   ttl?: number;
+  // Each reaction that arrived, by message. An answer may leave out the new state.
+  reacted: [message: number, emoji?: string][] = [];
+  brief = false;
+  // The answers of this method wait here, maybe for ever.
+  hold?: string;
+  held: (() => void)[] = [];
   options() {
     const { port } = this.listener.address() as AddressInfo;
     const dc = { id: 2, ipAddress: '127.0.0.1', port };
@@ -186,7 +224,10 @@ export class TelegramServer {
       'code' in answer
         ? encode({ _: 'mt_rpc_error', errorCode: answer.code, errorMessage: answer.text })
         : answer;
-    this.send(conn, Buffer.concat([u32(0xf35c6d01), Buffer.from(id.toBytesLE()), result]));
+    const reply = () =>
+      this.send(conn, Buffer.concat([u32(0xf35c6d01), Buffer.from(id.toBytesLE()), result]));
+    if (name === this.hold) this.held.push(reply);
+    else reply();
   }
   private peer(r: TlBinaryReader) {
     const type = names.get(r.uint());
@@ -198,7 +239,17 @@ export class TelegramServer {
   private answer(name: string, r: TlBinaryReader): Buffer | Failure {
     if (!this.authorized && !/^(help|auth)\./.test(name)) return { code: 401, text: 'AUTH_KEY_UNREGISTERED' };
     let peer: number | undefined;
-    if (name === 'messages.getHistory') peer = this.peer(r);
+    if (name === 'messages.getHistory' || name.startsWith('channels.get')) peer = this.peer(r);
+    if (name === 'messages.getFullChat') peer = Number(r.long().toString());
+    let reaction: string | undefined, message: number | undefined;
+    if (name === 'messages.sendReaction') {
+      const flags = r.uint();
+      peer = this.peer(r);
+      message = r.int();
+      // A list with one reaction.
+      if (flags & 1) for (let i = 0; i < 3; i++) r.uint();
+      if (flags & 1) reaction = r.string();
+    }
     if (name === 'messages.sendMessage') {
       const flags = r.uint();
       peer = this.peer(r);
@@ -264,6 +315,64 @@ export class TelegramServer {
           ...around([person]),
         });
       }
+      case 'messages.getAvailableReactions': {
+        const free = ['❤', '👍', '👎', '🔥', '😁', '🤣', '🕊', '❤‍🔥'].map((emoji) => available(emoji));
+        const reactions = [...free, available('😎', { premium: true }), available('👻', { inactive: true })];
+        return encode({ _: 'messages.availableReactions', hash: 1, reactions });
+      }
+      case 'channels.getFullChannel':
+      case 'messages.getFullChat': {
+        const room = this.people.find((p) => p.id === peer)!;
+        const reactions = room.takes?.map((emoticon) => ({ _: 'reactionEmoji', emoticon }));
+        const full = {
+          _: room.group === 'chat' ? 'chatFull' : 'channelFull',
+          id: room.id,
+          about: '',
+          participants: { _: 'chatParticipantsForbidden', chatId: room.id },
+          chatPhoto: { _: 'photoEmpty', id: Long.fromNumber(1) },
+          notifySettings: { _: 'peerNotifySettings' },
+          botInfo: [],
+          pts: 1,
+          readInboxMaxId: 0,
+          readOutboxMaxId: 0,
+          unreadCount: 0,
+          availableReactions: !reactions
+            ? { _: 'chatReactionsAll' }
+            : reactions.length
+              ? { _: 'chatReactionsSome', reactions }
+              : undefined,
+        };
+        return encode({ _: 'messages.chatFull', fullChat: full, ...around([room]) });
+      }
+      case 'messages.sendReaction': {
+        const person = this.people.find((p) => p.id === peer)!,
+          item = person.messages.find((m) => m.id === message);
+        if (!item) return { code: 400, text: 'MESSAGE_ID_INVALID' };
+        if (person.takes && reaction && !person.takes.includes(reaction))
+          return { code: 400, text: 'REACTION_INVALID' };
+        this.reacted.push([item.id, reaction]);
+        if (item.mine === reaction) return { code: 400, text: 'MESSAGE_NOT_MODIFIED' };
+        item.mine = reaction;
+        const now = {
+          _: 'updateMessageReactions',
+          peer: peerOf(person),
+          msgId: item.id,
+          reactions: opinions(item),
+        };
+        // It also counts as an edit, with a number like any other.
+        const edit = { _: 'updateEditMessage', pts: ++this.pts, ptsCount: 1, message: record(person, item) };
+        const updates = this.brief ? [edit] : [now, edit];
+        return encode({ _: 'updates', date: seconds(), seq: 0, updates, ...around([person]) });
+      }
+      case 'channels.getMessages':
+      case 'messages.getMessages': {
+        // A list with one message.
+        for (let i = 0; i < 3; i++) r.uint();
+        const id = r.int(),
+          person = this.people.find((p) => p.messages.some((m) => m.id === id));
+        const messages = person?.messages.filter((m) => m.id === id).map((m) => record(person, m)) ?? [];
+        return encode({ _: 'messages.messages', messages, topics: [], ...around(person ? [person] : []) });
+      }
       case 'updates.getChannelDifference': {
         const channel = this.people.find((p) => p.group === 'channel')!;
         const pts = 1000 + channel.messages.length;
@@ -303,6 +412,9 @@ export class TelegramServer {
         const sent = { _: 'updateShortSentMessage', out: true, id, pts, ptsCount: 1, date: seconds() };
         return encode({ ...sent, ttlPeriod: this.ttl });
       }
+      // The library asks this way about a channel that it never saw.
+      case 'channels.getChannels':
+        return { code: 400, text: 'CHANNEL_INVALID' };
       default:
         return { code: 400, text: 'NOT_SIMULATED' };
     }
@@ -311,6 +423,16 @@ export class TelegramServer {
   change(person: Person, item: Item) {
     const message = record(person, item);
     this.announce(person, { _: 'updateEditMessage', pts: ++this.pts, ptsCount: 1, message });
+  }
+  // Somebody else reacts. In a group, everybody is told the same, so nothing there says what is the own one.
+  opine(person: Person, item: Item, emoji: string) {
+    (item.others ??= []).push(emoji);
+    const { results } = opinions(item);
+    const alike = results.map((r) => ({ ...r, chosenOrder: undefined }));
+    this.announce(person, {
+      ...{ _: 'updateMessageReactions', peer: peerOf(person), msgId: item.id },
+      reactions: { _: 'messageReactions', min: true, results: alike },
+    });
   }
   // A person writes to this account.
   push(person: Person, id: number, text: string) {

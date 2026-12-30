@@ -20,12 +20,20 @@ async function sender(t: TestContext) {
   const api = new Api(sessions);
   const receipt = (key: string) =>
     api.call('owner', 'messages.status', { account: 'demo', key }) as Promise<Receipt>;
+  const left = t.mock.method(clients[0].socket!, 'sendMessage');
   return {
     ...all,
     api,
     receipt,
+    // The last reaction that the library was asked to send, and to which chat.
+    reaction: () => {
+      const [to, content] = left.mock.calls.at(-1)!.arguments as [string, { react: proto.IReaction }];
+      return { to, text: content.react.text, key: content.react.key };
+    },
     send: (to: object, text: string, key: string = randomUUID()) =>
       api.call('owner', 'messages.send', { account: 'demo', ...to, text, key }),
+    react: (chat: string, message: string, emoji: string) =>
+      api.call('owner', 'messages.react', { account: 'demo', chat, message, emoji }),
     becomes: (key: string, status: string) =>
       until(async () => (await receipt(key)).status === status, status),
     answer: (tag: string, attrs: object) =>
@@ -154,6 +162,107 @@ test('any member of a group confirms a message, and a group may refuse it', asyn
   server.group = { error: '500' };
   await assert.rejects(send({ chat: group }, 'Hello?'), /did not answer. Nothing was sent/);
   assert.equal(server.received.length, length);
+});
+
+test('a reaction reaches the person, takes the place of the one before and leaves again', async (t) => {
+  const { server, send, react, reaction, api, text, saved, quiet } = await sender(t);
+  server.live(await text(ana, 'question', 'Lunch at noon?'));
+  await quiet();
+  const taken = await api.call('owner', 'chats.reactions', { account: 'demo', chat });
+  const { emojis, any } = taken as { emojis: string[]; any: boolean };
+  assert.deepEqual([any, emojis.slice(0, 6)], [true, ['👍', '❤️', '😂', '😮', '😢', '🙏']]);
+  const now = (id = 'question') => saved().find((m) => m.id === id);
+  // A keyboard may leave out the mark for the color.
+  for (const [typed, emoji] of [
+    ['❤', '❤️'],
+    ['🫡', '🫡'],
+    ['none', null],
+  ] as const) {
+    const id = 'question',
+      key = { id, remoteJid: chat, fromMe: false, participant: undefined };
+    assert.deepEqual(await react(chat, id, typed), { chat, message: id, emoji });
+    assert.deepEqual(reaction(), { to: chat, text: emoji ?? '', key });
+    const mine = now().reactions.map(({ emoji, count, actors }: any) => [emoji, count, actors[0].id]);
+    assert.deepEqual(mine, emoji ? [[emoji, 1, 'me']] : []);
+  }
+  assert.equal(now().reactionHistory.length, 3);
+  server.verdict = () => '479';
+  await assert.rejects(react(chat, 'question', '👍'), /WhatsApp refused this reaction \(479\)/);
+  server.verdict = () => '';
+  for (const wrong of ['ok', '👍👍', '1', ' '])
+    await assert.rejects(react(chat, 'question', wrong), /Use one emoji, or the word none/);
+  await assert.rejects(react(chat, 'other', '👍'), /Message not found/);
+  assert.equal(server.received.length, 4);
+  assert.deepEqual(now().reactions, []);
+  // The own messages take them too.
+  const { id } = (await send({ chat }, 'At noon')) as { id: string };
+  await react(chat, id, '👍');
+  assert.equal(reaction().key!.fromMe, true);
+  assert.equal(now(id).reactions[0].emoji, '👍');
+});
+
+test('without an answer a reaction stays out, may be tried again and still counts when it comes late', async (t) => {
+  const { server, clients, react, answer, drop, text, saved, quiet } = await sender(t);
+  server.live(await text(ana, 'question', 'Lunch at noon?'));
+  await quiet();
+  const again = /Nobody confirmed this reaction. Try again/,
+    try_ = (emoji: string) => assert.rejects(react(chat, 'question', emoji), again);
+  const verdict = (more = {}) =>
+    answer('ack', { class: 'message', id: server.received.at(-1)!.attrs.id, from: chat, ...more });
+  server.verdict = () => undefined;
+  await try_('👍');
+  assert.equal(saved()[0].reactions, undefined);
+  verdict();
+  await until(() => saved()[0].reactions?.[0].emoji === '👍');
+  await try_('😂');
+  verdict({ error: '479' });
+  await try_('🙏');
+  verdict();
+  await until(() => saved()[0].reactions[0].emoji === '🙏');
+  assert.deepEqual(
+    saved()[0].reactionHistory.map((e: any) => e.emoji),
+    ['👍', '🙏'],
+  );
+  // The connection drops before the answer, and then there is none.
+  clients[0].second = 1000;
+  const waiting = try_('😮');
+  await until(() => server.received.length === 4);
+  await drop();
+  await waiting;
+  await assert.rejects(react(chat, 'question', '😮'), /offline or paused/);
+  const [m] = saved();
+  await assert.rejects(clients[0].react(m, '😮'), /No connection to WhatsApp. Nothing was sent/);
+  assert.equal(server.received.length, 4);
+});
+
+test('in a group a reaction names the author, and a channel takes none from here', async (t) => {
+  const { server, clients, react, reaction, api, join, saved, quiet } = await sender(t);
+  join();
+  const channel = '120363000000000002@newsletter';
+  const post = (id: string, remoteJid: string) => ({
+    key: { id, remoteJid, fromMe: false },
+    messageTimestamp: now() - 30,
+    message: { conversation: 'News' },
+  });
+  // In an older history, a group message may come without its author.
+  clients[0].socket!.ev.emit('messages.upsert', {
+    type: 'notify',
+    messages: [post('unsigned', group), post('news', channel)],
+  });
+  await quiet();
+  await react(group, 'first', '🎉');
+  const key = { id: 'first', remoteJid: group, fromMe: false, participant: chat };
+  assert.deepEqual(reaction(), { to: group, text: '🎉', key });
+  assert.equal(saved().find((m) => m.id === 'first').reactions[0].emoji, '🎉');
+  await assert.rejects(react(group, 'unsigned', '👍'), /author of this message is not known yet/);
+  await assert.rejects(react(channel, 'news', '👍'), /takes no reactions from here/);
+  assert.deepEqual(await api.call('owner', 'chats.reactions', { account: 'demo', chat: channel }), {
+    emojis: [],
+    any: false,
+  });
+  assert.equal(server.received.length, 1);
+  server.group = { error: '403' };
+  await assert.rejects(react(group, 'first', '👍'), /WhatsApp does not let you write in this group/);
 });
 
 test('the newest choice says how long messages last, whichever address it names', async (t) => {

@@ -65,6 +65,15 @@ export async function fixture(t: TestContext) {
       async download() {
         return Readable.from([png]);
       },
+      async reactions({ id }) {
+        if (a.provider === 'telegram') return id === 'room-0' ? ['🔥', '👍'] : ['👍', '👎', '❤', '🔥'];
+        return id === 'room-2' ? [] : undefined;
+      },
+      async react(m, emoji) {
+        if (emoji === '💩') throw new Refused('This chat does not take this reaction.');
+        const now = Date.now();
+        h.react(m.chat.id, m.id, { type: 'actor', actor: { id: 'me', at: now }, emoji, observedAt: now });
+      },
       async send(data) {
         const { path } = data.attachment ?? {};
         sent.push({ ...data, account: a.id, content: path ? fs.readFileSync(path) : undefined });

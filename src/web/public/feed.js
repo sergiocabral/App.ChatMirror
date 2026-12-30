@@ -3,6 +3,7 @@ import {
   button,
   bytes,
   call,
+  count,
   el,
   fold,
   icon,
@@ -16,6 +17,7 @@ import {
   tool,
   when,
 } from './ui.js';
+import { face, isOwn, reactionPicker } from './react.js';
 
 export const stamp = (at) =>
   new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -270,6 +272,7 @@ export function places(node, words, parts) {
   }
   return ranges;
 }
+const reactor = ({ id, name }) => (id === 'me' ? 'You' : name || id);
 function details(m) {
   const content = stack();
   if (m.versions.length) {
@@ -281,14 +284,14 @@ function details(m) {
     for (const r of m.reactionHistory) {
       const description =
         r.type === 'actor'
-          ? (r.actor.name || r.actor.id) + (r.emoji ? ' reacted ' + r.emoji : ' removed a reaction')
+          ? reactor(r.actor) + (r.emoji ? ' reacted ' + face(r.emoji) : ' removed a reaction')
           : r.reactions
               .map(
                 (g) =>
-                  g.emoji +
+                  face(g.emoji) +
                   ' × ' +
                   g.count +
-                  (g.actors.length ? ' · ' + g.actors.map((a) => a.name || a.id).join(', ') : ''),
+                  (g.actors.length ? ' · ' + g.actors.map(reactor).join(', ') : ''),
               )
               .join(' · ') || 'No reactions';
       content.append(stack(muted(when(r.observedAt)), el('p', '', description)));
@@ -299,10 +302,21 @@ function details(m) {
 
 // The messages of one conversation. The window moves to both sides, and an update only touches what changed.
 const size = 200;
-export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd, moved }) {
+export function messageFeed({ account, label, receiveOnly, reply, remove, queue, atEnd, moved }) {
   const feed = el('div', 'feed'),
-    pill = button('', latest, 'pill'),
-    box = el('div', 'feed-area', feed, pill);
+    pill = button('', latest, 'pill');
+  const picker = receiveOnly
+    ? undefined
+    : reactionPicker({
+        account,
+        label,
+        chat: () => chat,
+        find: (id) => find(id),
+        anchor: (id) => [...feed.children].find((n) => n.dataset.id === id)?.querySelector('.react'),
+        within: feed,
+        done: () => refresh(),
+      });
+  const box = el('div', 'feed-area', feed, pill, picker?.box);
   feed.tabIndex = -1;
   pill.hidden = true;
   let rows = [],
@@ -347,13 +361,17 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     end = nearEnd();
     if (end) fresh = 0;
     reached();
+    picker?.place();
     // The rest comes by itself. The buttons stay for a failure and for the keyboard.
     const below = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
     if (!growing && rows.length && ((older && feed.scrollTop < 200) || (newer && below < 200)))
       extend(older && feed.scrollTop < 200 ? 'older' : 'newer').catch(() => {});
   };
   // The field below grows with the text.
-  const resized = new ResizeObserver(() => end && toEnd());
+  const resized = new ResizeObserver(() => {
+    if (end) toEnd();
+    picker?.place();
+  });
   resized.observe(feed);
   const find = (id) => rows.find((m) => m.id === id);
   // One that is taller than the screen is read from its beginning.
@@ -371,6 +389,29 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
       feed.scrollTop += first.top - view.top - view.height / 2;
   }
   const action = (label, glyph, fn) => tool(label, glyph, fn, 'act');
+  function smile(id) {
+    const b = tool('React', 'smile', (_here, e) => picker.toggle(id, e), 'act react');
+    // A press on it does not count as one outside of the emojis.
+    b.popoverTargetElement = picker.box;
+    b.ariaExpanded = 'false';
+    // The key that chose one of them may still be down.
+    b.onkeydown = (e) => {
+      if (e.repeat && e.key === 'Enter') e.preventDefault();
+    };
+    return b;
+  }
+  // Who reacted is in the details.
+  function reactions(m) {
+    const b = button('', () => details(find(m.id) ?? m), 'reaction');
+    const names = m.reactions.map((r) => {
+      const symbol = face(r.emoji),
+        total = ' ' + count(r.count);
+      b.append(el('span', isOwn(r) ? 'own' : '', el('b', 'symbol', symbol), total));
+      return symbol + total + (isOwn(r) ? ' with yours' : '');
+    });
+    b.ariaLabel = 'Reactions: ' + names.join(', ');
+    return b;
+  }
   const message = (m, name, old) => {
     const node = old ?? el('article');
     node.className =
@@ -408,15 +449,10 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
       ],
       [
         'foot',
-        [m.at, m.edited, m.deleted, m.reactions, m.versions.length, m.reactionHistory?.length],
-        () => {
+        [m.at, m.edited, m.deleted, m.trimmed, m.reactions, m.versions.length, m.reactionHistory?.length],
+        (old) => {
           const foot = row(
-            m.reactions?.length > 0 &&
-              button(
-                m.reactions.map((x) => x.emoji + ' ' + x.count).join('  '),
-                () => details(find(m.id) ?? m),
-                'reaction',
-              ),
+            m.reactions?.length > 0 && reactions(m),
             (m.versions.length > 0 || m.reactionHistory?.length > 0) &&
               action('Message details', 'clock', () => details(find(m.id) ?? m)),
             space(),
@@ -425,7 +461,9 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
           time.title = when(m.at);
           foot.append(time);
           if (remove) foot.append(action('Delete email', 'trash', () => remove(find(m.id) ?? m)));
-          else if (reply && !m.deleted) foot.append(action('Reply', 'reply', () => reply(find(m.id) ?? m)));
+          // The same button as before, because the emojis that are open belong to it.
+          if (picker && !m.deleted && !m.trimmed) foot.append(old?.querySelector('.react') ?? smile(m.id));
+          if (reply && !m.deleted) foot.append(action('Reply', 'reply', () => reply(find(m.id) ?? m)));
           foot.classList.add('bubble-foot');
           return foot;
         },
@@ -463,17 +501,20 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     }
     more('newer', 'Load newer messages', newer, () => extend('newer'));
     list.push(['queue', 1, () => queue]);
-    // Keep the same message in the same place.
-    const top = feed.getBoundingClientRect().top;
-    const anchor = [...feed.children].find(
-      (n) => n.dataset.id && n.getBoundingClientRect().bottom > top && find(n.dataset.id),
-    );
-    const before = anchor?.getBoundingClientRect().top;
+    // Keep the same message in the same place, and above all the one that a person chooses an emoji for.
+    const { top } = feed.getBoundingClientRect(),
+      chosen = picker?.message,
+      edge = chosen ? 'bottom' : 'top';
+    const seen = (n) => (chosen ? n.dataset.id === chosen : n.getBoundingClientRect().bottom > top);
+    const anchor = [...feed.children].find((n) => n.dataset.id && seen(n) && find(n.dataset.id));
+    const before = anchor?.getBoundingClientRect()[edge];
     queue.hidden = newer;
     pieces(feed, list);
-    if (end) toEnd();
-    else if (anchor) feed.scrollTop += anchor.getBoundingClientRect().top - before;
+    if (end && !chosen) toEnd();
+    else if (anchor) feed.scrollTop += anchor.getBoundingClientRect()[edge] - before;
+    if (chosen) end = nearEnd();
     reached();
+    picker?.update();
   }
   // One request at a time, so that a slow answer never undoes a newer one.
   function inTurn(at, use) {
@@ -589,7 +630,8 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
         if (!result.rows) return draw();
         const known = new Set(rows.map((m) => m.id)),
           last = rows[0].at;
-        if (!end) fresh += result.rows.filter((m) => !m.mine && m.at >= last && !known.has(m.id)).length;
+        if (!end || picker?.message)
+          fresh += result.rows.filter((m) => !m.mine && m.at >= last && !known.has(m.id)).length;
         // A long window comes without its beginning, which stays as it is.
         const joint = result.cut ? rows.findIndex((m) => m.id === result.rows.at(-1).id) : -1;
         // So many arrived that they do not reach the ones that the person is reading.
@@ -622,6 +664,7 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     // Without a chat, only what is leaving to a new recipient.
     async open(id, { at, words, since, names } = {}) {
       chat = id;
+      picker?.reset();
       sought = words;
       visit = since;
       opened = undefined;

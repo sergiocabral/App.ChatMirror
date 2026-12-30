@@ -581,6 +581,74 @@ test('scoped senders can check receipts only while the chat remains allowed', as
   await assert.rejects(guest('messages.status', { account, key: 'scoped' }));
 });
 
+test('reacting takes the permission to send, in a chat of the profile and to a message that is here', async (t) => {
+  const { hooks, guest, op, account, store, sessions } = await fixture(t);
+  const done: unknown[] = [],
+    slow = Promise.withResolvers<void>();
+  Object.assign(sessions.client(store.account(account)), {
+    reactions: async () => ['🔥', '👍'],
+    react: async (m: Message, emoji: string | null) => {
+      done.push([m.chat.id, m.id, emoji]);
+      if (emoji === '😱') throw Error('Something with private details');
+      if (emoji === '🔥') await slow.promise;
+    },
+  });
+  type Client = typeof guest;
+  const react = (who: Client, chat = 'a', emoji = '👍', message = '1') =>
+    who('messages.react', { account, chat, message, emoji });
+  const list = (who: Client, chat = 'a') => who('chats.reactions', { account, chat });
+  await assert.rejects(react(guest), /Permission denied/);
+  await assert.rejects(list(guest), /Permission denied/);
+  setProfile('guest', { accounts: [account], permissions: ['send'], chats: { [account]: ['a'] } });
+  assert.deepEqual(await react(guest), { chat: 'a', message: '1', emoji: '👍' });
+  assert.deepEqual(await react(guest, 'a', 'none'), { chat: 'a', message: '1', emoji: null });
+  assert.deepEqual(await list(guest), { emojis: ['👍', '🔥'], any: false });
+  await hooks.first.receive({
+    ...{ chat: { id: 'b', name: 'Other' }, id: '1', at: Date.now() },
+    ...{ text: 'Other', mine: false, from: 'Example' },
+  });
+  await assert.rejects(react(guest, 'b'), /outside/);
+  await assert.rejects(list(guest, 'b'), /outside/);
+  assert.deepEqual(done, [
+    ['a', '1', '👍'],
+    ['a', '1', null],
+  ]);
+  // The next one on the same message waits for the one before, whatever becomes of it. No other message does.
+  const [failed, first, last] = ['😱', '🔥', '👍'].map((emoji) => react(op, 'a', emoji));
+  await assert.rejects(failed, (e: Error) => /^Nobody confirmed this reaction/.test(e.message));
+  await react(op, 'b');
+  assert.deepEqual(done.slice(2), [
+    ['a', '1', '😱'],
+    ['a', '1', '🔥'],
+    ['b', '1', '👍'],
+  ]);
+  slow.resolve();
+  await Promise.all([first, last]);
+  assert.deepEqual(done.slice(5), [['a', '1', '👍']]);
+  await assert.rejects(react(op, 'a', 'ok'), /Use one emoji, or the word none/);
+  await assert.rejects(react(op, 'a', '👍', 'missing'), /Message not found/);
+  await assert.rejects(react(op, 'missing'), /not found/);
+  // The other accounts of this test have clients that cannot react, like an inbox, which never sends.
+  store.add('inbox', 'email', undefined, 0, 0);
+  setProfile('operator', { accounts: ['*'], permissions: ['send', 'cleanup'], chats: {} });
+  for (const [name, more] of [
+    ['messages.react', { message: '1', emoji: '👍' }],
+    ['chats.reactions', {}],
+  ] as const)
+    await assert.rejects(op(name, { account: 'inbox', chat: 'a', ...more }), /only receive/);
+  await hooks.first.receive({
+    ...{ chat: { id: 'a', name: 'Alice' }, id: 'photo', at: Date.now() - dayMs * 2 },
+    ...{ text: 'The sketches', mine: false, from: 'Alice', media: { name: 'a.png', mime: 'image/png' } },
+  });
+  const selection = { account, chat: 'a', olderThan: '1d', part: 'text' };
+  const [plan] = (await op('cleanup.preview', selection)) as { confirmation: string }[];
+  await op('cleanup.confirm', { account, chat: 'a', confirmation: plan.confirmation });
+  await assert.rejects(react(op, 'a', '👍', 'photo'), /A cleanup removed the text/);
+  hooks.first.deleted('b', ['1']);
+  await assert.rejects(react(op, 'b'), /Cannot react to a deleted message/);
+  assert.equal(done.length, 6);
+});
+
 test('read profiles get reactions only with the original permitted message', async (t) => {
   const { hooks, guest, account, store } = await fixture(t);
   const add = (room: string, emoji: string) =>

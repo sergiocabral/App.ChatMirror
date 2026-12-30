@@ -1,5 +1,26 @@
 import type { Reaction, ReactionChange, Reactor, RecordData } from '../core/model.ts';
 
+// What people react with most. The first ones are at hand before the others.
+export const usual = [
+  ...['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🤣', '👏', '😁', '🎉', '💯', '😍', '🥰', '🤔', '👀'],
+  ...['✅', '👌', '🤝', '💪', '🙌', '🤞', '👋', '👎', '😊', '😉', '😘', '😎', '🤩', '🥳', '😅', '😇'],
+  ...['🤗', '🤪', '😋', '😬', '🙄', '😴', '😭', '😡', '🤯', '😱', '💔', '💙', '💚', '💛', '💜', '🤍'],
+  ...['🌹', '⭐', '✨', '⚡', '🚀', '🏆', '⚽', '🎁', '🎂', '🍻', '☕', '🎵', '💡', '📌', '💩', '🤡'],
+];
+// Many keyboards leave out the mark that asks for color, and Telegram never writes it.
+const plain = (emoji: string) => emoji.replaceAll('\ufe0f', '');
+export const sameEmoji = (one: string, other: string) => plain(one) === plain(other);
+// One emoji with its color, or nothing if the text is anything else.
+export function asEmoji(text: string) {
+  const typed = text.trim();
+  const colored = plain(typed).replace(
+    /(?!\p{Emoji_Presentation})\p{Extended_Pictographic}(?!\p{Emoji_Modifier})/gu,
+    '$&\ufe0f',
+  );
+  return [typed, colored].find((emoji) => /^\p{RGI_Emoji}$/v.test(emoji));
+}
+
+const own = ({ id }: Reactor) => id === 'me';
 type Single = Extract<ReactionChange, { type: 'actor' }>;
 const time = (event: Single) => event.actor.at ?? event.observedAt;
 const server = ({ id }: Reactor) => id.split('@')[1];
@@ -15,10 +36,10 @@ function current(events: ReactionChange[]) {
   }
   const groups = new Map<string, Reaction>();
   for (const { actor, emoji } of active.values()) {
-    const group: Reaction = groups.get(emoji) ?? { emoji, count: 0, actors: [] };
+    const group: Reaction = groups.get(plain(emoji)) ?? { emoji, count: 0, actors: [] };
     group.count++;
     group.actors.push(actor);
-    groups.set(group.emoji, group);
+    groups.set(plain(emoji), group);
   }
   return [...groups.values()];
 }
@@ -28,6 +49,12 @@ function current(events: ReactionChange[]) {
 export function applyReaction(m: RecordData, change: ReactionChange) {
   const history = m.reactionHistory ?? [];
   if (change.type === 'snapshot') {
+    // A partial one is alike for everybody, so it never tells which reaction is the own one.
+    if (change.partial)
+      for (const { emoji, count, actors } of change.reactions) {
+        const mine = m.reactions?.find((r) => r.emoji === emoji)?.actors.find(own);
+        if (mine && actors.length < count && !actors.some(own)) actors.push(mine);
+      }
     const last = history.at(-1);
     if (last && last.observedAt > change.observedAt) return false;
     if (!last && !change.reactions.length) return false;

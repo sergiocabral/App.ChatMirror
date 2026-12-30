@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { setProfile } from '../src/core/access.ts';
+import { emojiLines } from '../src/interfaces/terminal.ts';
+import { usual } from '../src/modules/reactions.ts';
 
 const cmd = path.resolve('bin/chatmirror');
 export async function service(t: test.TestContext) {
@@ -95,6 +97,8 @@ test('owner tools serialize and a second service is refused', async (t) => {
   assert.ok(tools.some((tool) => tool.name === 'cleanup_preview'));
   const destructive = tools.filter((tool) => tool.annotations?.destructiveHint).map((tool) => tool.name);
   assert.ok(['attachments_release', 'messages_delete'].every((name) => destructive.includes(name)));
+  const quiet = tools.filter((tool) => tool.annotations?.readOnlyHint).map((tool) => tool.name);
+  assert.ok(quiet.includes('chats_reactions') && !quiet.includes('messages_react'));
   assert.equal(
     (await client.callTool({ name: 'accounts_add', arguments: { account: 'example', provider: 'telegram' } }))
       .isError,
@@ -140,12 +144,12 @@ test('terminal lists conversations and shows messages with sanitized names and I
   store.close();
   const p = spawnSync(cmd, [], {
     encoding: 'utf8',
-    input: 'm\ndemo\nl\ni\n1\n\nb\nm\ndemo\nv\n456\nq\n',
+    input: 'm\ndemo\nl\ni\n1\n\nb\nm\ndemo\nv\n456\nb\nq\n',
     timeout: 4000,
   });
   assert.equal(p.status, 0);
-  assert.match(p.stdout, /Recent chats[\s\S]+Example[\s\S]+456[\s\S]+Read only · Example/);
-  assert.match(p.stdout, /456.*42\nAlice\n  Hello/);
+  assert.match(p.stdout, /Recent chats[\s\S]+Example[\s\S]+456[\s\S]+Messages \/ demo \/ Example · UTC/);
+  assert.match(p.stdout, /\n 1  \d{4}-\d\d-\d\d \d\d:\d\d · Alice\n    456 · 42\n    Hello \[31m\n/);
   assert.ok(!p.stdout.includes('\x1b'));
   assert.match(p.stdout, /Refresh.*extends history/);
   assert.match(p.stdout, /Quit stops this process/);
@@ -378,6 +382,145 @@ test('the menu warns before interrupting history and defaults to cancel', (t) =>
   assert.match(output, /Rename account and restart synchronization\? \[y\/N\]/);
   assert.doesNotMatch(output, /Renamed demo → skip/);
   assert.match(output, /Renamed demo → done[\s\S]*Reconnection requested/);
+});
+
+test('the menu reacts and replies to a message by its number, and leaves it alone at any other answer', (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-react-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const note = path.join(tmp, 'note.txt');
+  fs.writeFileSync(note, 'Notes');
+  const run = (...answers: string[]) => {
+    const home = fs.mkdtempSync(path.join(tmp, 'run-'));
+    const p = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+    import fs from 'node:fs';
+    import { menu } from './src/interfaces/menu.ts';
+    import { Api } from './src/interfaces/api.ts';
+    import { Refused } from './src/core/model.ts';
+    import { Sessions } from './src/core/sessions.ts';
+    import { Store } from './src/core/store.ts';
+    const store = new Store();
+    store.settings.mirror = process.env.HOME + '/mirror';
+    const sessions = new Sessions(store, async (a, dir, hooks) => ({
+      start: async () => hooks.ready('test'),
+      history: async () => {},
+      close: async () => {},
+      reactions: async ({ id }) => (id === 'quiet' ? [] : id === 'team' ? ['🔥', '👍'] : undefined),
+      react: async (m, emoji) => {
+        if (emoji === '💩') throw new Refused('Nobody here takes this one.');
+        console.log('REACTED', m.chat.id, m.id, emoji);
+        hooks.react(m.chat.id, m.id, {
+          type: 'actor',
+          actor: { id: 'me', at: Date.now() },
+          emoji,
+          observedAt: Date.now(),
+        });
+      },
+      send: async (m) => {
+        console.log('SENT', m.chat.id, m.reply?.id, m.text, m.attachment?.name);
+        return { ...m, id: 's1', from: 'Me', mine: true, at: Date.now() };
+      },
+    }));
+    for (const [id, provider] of [['demo', 'whatsapp'], ['inbox', 'email']])
+      await sessions.connect(store.add(id, provider, undefined, 0, 0));
+    const add = (chat, id, text, minutes, account = 'demo') =>
+      sessions.m.ingest(store.account(account), {
+        ...{ id, text, chat: { id: chat, name: chat + ' chat' }, from: 'Ana', mine: false },
+        at: Date.UTC(2026, 0, 2, 12, minutes),
+      });
+    for (let n = 1; n <= 26; n++) add('ana', 'm' + n, 'Text ' + n + (n === 26 ? '\\n\\nLast line' : ''), n);
+    add('team', 't1', 'Release', 30);
+    add('quiet', 'q1', 'News', 40);
+    add('ana@example.com', 'e1', 'Agenda', 50, 'inbox');
+    sessions.m.react(store.account('demo'), 'team', 't1', {
+      ...{ type: 'snapshot', observedAt: Date.now() },
+      reactions: [{ emoji: 'paid:⭐', count: 1, actors: [{ id: 'me' }] }],
+    });
+    for (const a of store.accounts()) await sessions.m.flushAll(a);
+    await menu(new Api(sessions));
+    console.log('KEPT ' + JSON.stringify(sessions.m.message(store.account('demo'), 'ana', 'm25').reactions));
+    await sessions.shutdown();
+    store.close();
+  `,
+      ],
+      {
+        env: { ...process.env, HOME: home, CHATMIRROR_HOME: path.join(home, 'state') },
+        input: [...answers, 'b', 'b', 'q', ''].join('\n'),
+        encoding: 'utf8',
+        timeout: 8000,
+      },
+    );
+    assert.equal(p.status, 0, p.stderr);
+    return p.stdout;
+  };
+  const did = (output: string) => output.match(/(REACTED|SENT) .*$/gm) ?? [];
+  const open = ['m', 'demo', 'l', '3'];
+  // The number is the one on the screen. Each page has numbers of its own.
+  const pages = run(...open, 'n', 'n', 'e', '2', '1', 'p', 'e', '2', '3', 'p', 'e', '2', '3');
+  assert.match(
+    pages,
+    /Messages \/ demo \/ ana chat · UTC\n\n 1  2026-01-02 12:26 · Ana\n    Text 26\n    \n    Last line\n\n 2  2026-01-02 12:25 · Ana\n    Text 25\n/,
+  );
+  assert.match(pages, /\[N\] Older  \[E\] React  \[R\] Reply  \[B\] Back\n> /);
+  assert.match(pages, /\n 2  2026-01-02 12:01 · Ana\n    Text 1\n\n\[P\] Newer  \[E\] React/);
+  assert.match(
+    pages,
+    /\[1\] 👍  \[2\] ❤️  \[3\] 😂  \[4\] 😮  \[5\] 😢  \[6\] 🙏\n\[\+\] More  \[Enter\] Cancel\n/,
+  );
+  assert.deepEqual(did(pages), ['REACTED ana m1 👍', 'REACTED ana m13 😂', 'REACTED ana m25 😂']);
+  assert.match(pages, /Reacted 😂\.\n\n\[N\] Older/);
+  assert.match(pages, /KEPT \[\{"emoji":"😂","count":1/);
+  // Another one takes its place, pasted or from the whole list, and it can leave again.
+  const all = run(...open, 'e', '2', '❤', 'e', '2', '+', '9', 'e', '2', '0');
+  assert.deepEqual(did(all), ['REACTED ana m25 ❤️', 'REACTED ana m25 👏', 'REACTED ana m25 null']);
+  assert.match(all, /\[1\]  👍  .*\[8\]  🤣\n\[9\]  👏/);
+  assert.match(all, /\[\+\] More  \[0\] Remove mine  \[Enter\] Cancel/);
+  assert.match(all, /Reaction removed\.[\s\S]+KEPT \[\]/);
+  // Any other answer changes nothing, and the person stays where they were.
+  const wrong = [
+    ...['e', '', 'e', '13', 'e', '1', '', 'e', '1', '7', 'e', '1', '0', 'e', '1', 'ok', 'e', '1', '💩'],
+    ...['r', '', 'r', '99', 'r', '1', '', '', 'r', '1', 'On my way', '', 'n', 'x'],
+  ];
+  const kept = run(...open, ...wrong);
+  assert.deepEqual(did(kept), []);
+  assert.equal(kept.match(/Error: Choose a number from the list\./g)?.length, 4);
+  assert.match(kept, /Error: Use one emoji, or the word none to remove your reaction\./);
+  assert.match(kept, /Error: Nobody here takes this one\./);
+  assert.equal(kept.match(/Messages \/ demo \/ ana chat/g)?.length, 1);
+  // Before any of them, an empty answer only goes back.
+  const empty = [['f'], ['v'], ['r'], ['r', 'mia'], ['s', '']].flatMap((keys) => ['m', 'demo', ...keys, '']);
+  assert.doesNotMatch(run('m', '', ...empty), /Error|Send now/);
+  // Without a text and a file there is nothing to confirm.
+  assert.doesNotMatch(run(...open, 'r', '1', '', ''), /Send now/);
+  assert.match(kept, /KEPT undefined/);
+  // A search reaches every chat. A reply takes a text, a file or both.
+  const found = run('m', 'demo', 'f', 'text 14', 'r', '1', 'On my way', '', 'y', 'r', '1', '', note, 'y');
+  assert.match(found, /Search · text 14 · UTC\n\n 1  2026-01-02 12:14 · Ana\n    ana · m14\n/);
+  assert.deepEqual(did(found), ['SENT ana m14 On my way undefined', 'SENT ana m14  note.txt']);
+  // The six at hand come from what the chat takes. A star that was paid for is not one to remove.
+  const team = run('m', 'demo', 'v', 'team', 'e', '1', '2');
+  assert.match(team, /⭐[\s\S]*Message \[1\]: .*\[1\] 👍  \[2\] 🔥\n\[Enter\] Cancel/);
+  assert.deepEqual(did(team), ['REACTED team t1 🔥']);
+  assert.match(run('m', 'demo', 'v', 'quiet', 'e', '1'), /This chat takes no reactions from here\./);
+  // An inbox never sends.
+  assert.match(run('m', 'inbox', 'v', 'ana@example.com', 'e'), /Agenda\n\n\[B\] Back\n> \n\[B\] Back\n> /);
+});
+
+test('the emojis to choose from fit any width', () => {
+  for (const columns of [20, 45, 80, 200]) {
+    const lines = emojiLines(usual, columns).split('\n');
+    for (const line of lines) {
+      // Each emoji takes the room of two letters.
+      const numbers = line.match(/ *\[\d+\] +/g)!;
+      assert.ok(numbers.join('').length + numbers.length * 2 <= columns, line);
+    }
+    assert.equal(lines.join().match(/\[/g)!.length, usual.length);
+  }
+  assert.equal(emojiLines(usual, 80).split('\n').length, 8);
 });
 
 test('the menu sends, checks a recipient before the text and tries the saved login first', (t) => {

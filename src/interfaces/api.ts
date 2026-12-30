@@ -126,6 +126,18 @@ add('messages.reply', 'send', 'Reply to a message with text or a completed uploa
 });
 add('messages.status', 'send', 'Check a send request without retrying it.', { account, key });
 add(
+  'chats.reactions',
+  'send',
+  'List the emojis that messages.react may use in a chat, the most used first. With any, others are taken too.',
+  { account, chat },
+);
+add(
+  'messages.react',
+  'send',
+  'React to a message with one emoji, in the place of the own reaction that was there. The word none removes it. Safe to repeat. Obtain human authorization first.',
+  { account, chat, message, emoji: str.describe('One emoji, or the word none to remove yours') },
+);
+add(
   'messages.delete',
   'cleanup',
   'Email accounts only. Preview emails by chat, message or age. Repeat with the confirmation within five minutes to move them to the server Trash and delete their local copies. Obtain human authorization first.',
@@ -396,6 +408,10 @@ export class Api {
           message: v.message,
           upload: v.upload,
         });
+      case 'chats.reactions':
+        return this.messenger.reactions(a, v.chat);
+      case 'messages.react':
+        return this.messenger.react(a, v.chat, v.message, v.emoji);
       case 'messages.status': {
         const receipt = this.messenger.receipt(owner, a, v.key);
         if (allowed) allowChat(p, a.id, receipt.chat);

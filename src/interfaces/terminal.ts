@@ -1,6 +1,7 @@
 import type { Entry, TypeUse, Use, View } from '../modules/browse.ts';
 import type { Keep, Kind } from '../modules/keeping.ts';
-import { clean, dayMs, isoDay, type Account } from '../core/model.ts';
+import { reactionSummary } from '../modules/reactions.ts';
+import { clean, dayMs, isoDay, type Account, type RecordData } from '../core/model.ts';
 import type { Sessions } from '../core/sessions.ts';
 
 export function wrap(text: string, columns = process.stdout.columns || 80, indent = '') {
@@ -79,6 +80,41 @@ export function entryLine(
     wrap(row.kind + ' · ' + when, columns, '   '),
     ...(ids ? ['   ' + clean(row.id)] : []),
   ].join('\n');
+}
+
+export function messageBlock(row: RecordData, number: number, ids: boolean) {
+  const notes = [
+    row.edited && 'edited',
+    row.deleted && 'deleted at source',
+    row.replyTo && (ids ? 'reply to ' + row.replyTo : 'reply'),
+  ].filter(Boolean);
+  const from = row.mine ? 'Me' : !ids && row.from === row.chat.id ? 'Contact' : row.from;
+  const last = row.reactionHistory?.at(-1),
+    partial = last?.type === 'snapshot' && !!last.partial;
+  const { media } = row;
+  const when = new Date(row.at).toISOString().slice(0, 16).replace('T', ' ');
+  const lines = [
+    `${when} · ${from}${notes.length ? ' (' + notes.join(', ') + ')' : ''}`,
+    ...(ids ? [row.chat.id + ' · ' + row.id] : []),
+    ...(row.text ? row.text.split('\n') : []),
+    ...(media
+      ? [`[File] ${media.name} · ${media.removed ? 'removed' : media.file || media.error || 'pending'}`]
+      : []),
+    ...(row.reactions
+      ? [`Reactions${partial ? ' (partial)' : ''} · ${reactionSummary(row.reactions, partial)}`]
+      : []),
+  ];
+  return lines.map((line, i) => (i ? '    ' : String(number).padStart(2) + '  ') + clean(line)).join('\n');
+}
+// Emojis to choose by number, as many on each line as fit.
+export function emojiLines(emojis: string[], columns = process.stdout.columns || 80) {
+  const width = String(emojis.length).length + 2;
+  // An emoji takes the room of two letters.
+  const fit = Math.max(1, Math.min(8, Math.floor((columns + 2) / (width + 5))));
+  const cells = emojis.map((emoji, i) => `[${i + 1}]`.padEnd(width) + ' ' + emoji);
+  const lines = [];
+  while (cells.length) lines.push(cells.splice(0, fit).join('  '));
+  return lines.join('\n');
 }
 
 export async function conversations(

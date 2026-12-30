@@ -89,6 +89,8 @@ const title = (c: Chat) =>
 export class Mirror {
   store: Store;
   private warnings = new Map<string, string>();
+  // Called when the last deleted file has left the disk, or a cleanup is over.
+  freed = () => {};
   constructor(store: Store) {
     this.store = store;
   }
@@ -151,7 +153,7 @@ export class Mirror {
       id,
     );
   }
-  message(a: Account, chat: string, id: string): Message {
+  message(a: Account, chat: string, id: string): RecordData & Pick<Message, 'pointer'> {
     const row = this.row(a, chat, id);
     check(row, 'Message not found.');
     return { ...record(row), pointer: row.pointer || undefined };
@@ -449,6 +451,7 @@ export class Mirror {
       s.tx(() => {
         for (const path of gone) s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, path);
       });
+    if (gone.length && !s.one('SELECT 1 FROM garbage WHERE account=? LIMIT 1', a.id)) this.freed();
     // The folder of a sender leaves with its last page, so in an inbox the files go first.
     if (gone.length && limit >= 0 && a.provider === 'email') return true;
     return this.writePages(a, limit, cleanup);
@@ -462,6 +465,7 @@ export class Mirror {
       await turn();
     }
     this.flush(a, 0);
+    this.freed();
   }
   private writePages(a: Account, limit: number, cleanup: boolean) {
     const s = this.store,

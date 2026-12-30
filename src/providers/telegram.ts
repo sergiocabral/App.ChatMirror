@@ -8,15 +8,16 @@ import {
   MessageReactions,
   MtPeerNotFoundError,
   networkMiddlewares,
+  PeersIndex,
   TelegramClient,
   tl,
-  type PeersIndex,
   type Peer,
   type Message as TgMessage,
   type SentCode,
   type TelegramClientOptions,
 } from '@mtcute/node';
 import { atomic } from '../core/disk.ts';
+import { sameEmoji } from '../modules/reactions.ts';
 import {
   check,
   clean,
@@ -160,16 +161,29 @@ const refusals: Record<string, string> = {
   PRIVACY_PREMIUM_REQUIRED: 'This person only accepts messages from Telegram Premium.',
   MESSAGE_TOO_LONG: 'The message is too long for Telegram.',
   MEDIA_CAPTION_TOO_LONG: 'The text is too long for a message with a file.',
+  REACTION_INVALID: 'This chat does not take this reaction.',
+  REACTIONS_TOO_MANY: 'This message already has too many different reactions.',
+  PREMIUM_ACCOUNT_REQUIRED: 'Only Telegram Premium can do this.',
+  MESSAGE_ID_INVALID: 'Telegram no longer has this message.',
+  MSG_ID_INVALID: 'Telegram no longer has this message.',
 };
 // The library sent the same message again, after a connection that was lost.
 const duplicate = 'RANDOM_ID_DUPLICATE';
 // Only what Telegram answered. A lost connection says nothing about the message or the login.
-export function telegramRefusal(e: unknown) {
+export function telegramRefusal(e: unknown, act = 'write') {
   if (!tl.RpcError.is(e) || ![400, 403, 406, 420].includes(e.code) || e.text === duplicate) return;
   if (delay(e)) return `Telegram asks to wait ${duration(delay(e))} before trying again.`;
-  if (e.code === 403 && !refusals[e.text]) return 'Telegram does not let you write in this chat.';
+  if (e.code === 403 && !refusals[e.text]) return `Telegram does not let you ${act} in this chat.`;
   return refusals[e.text] ?? `Telegram refused this request: ${e.text}.`;
 }
+// For a message, the library may also say this after it was sent.
+const reactionRefusal = (e: unknown) =>
+  e instanceof MtPeerNotFoundError
+    ? 'This Telegram login does not know this chat.'
+    : telegramRefusal(e, 'react');
+// The library gives nothing at all for a message without reactions.
+const unmarked = (id: number, chat: number) =>
+  new MessageReactions(id, chat, { _: 'messageReactions', results: [] }, new PeersIndex());
 // A wait asked during a download holds every other one too.
 function postpone(e: unknown): never {
   throw tl.RpcError.is(e) && delay(e) ? new Later(delay(e) * 1000) : e;
@@ -208,6 +222,9 @@ export class Telegram implements Client {
   second = 1000;
   closed = false;
   me?: number;
+  private premium = false;
+  // The standard reactions, as Telegram writes them.
+  private standard: string[] = [];
   // A history page requested before a live update may arrive afterwards.
   liveDuringHistory?: Set<string>;
   abort = new AbortController();
@@ -244,6 +261,9 @@ export class Telegram implements Client {
       if (data && !this.closed) {
         await this.hooks.receive(data, history);
         if (m.reactions) this.snapshot(m.reactions, history);
+        // They left while nobody was connected.
+        else if (history && this.hooks.get(data.chat.id, data.id)?.reactions?.length)
+          this.snapshot(unmarked(m.id, m.chat.id), history);
       }
       return true;
     } catch (e) {
@@ -297,6 +317,7 @@ export class Telegram implements Client {
     if (this.closed) return;
     if (pair) atomic(file, JSON.stringify({ apiId, apiHash }));
     this.me = me.id;
+    this.premium = me.isPremium;
     this.hooks.ready(String(me.id));
     tg.onRawUpdate.add(({ update, peers }) => this.updateReactions(update, peers));
     const ingest = (m: TgMessage) => {
@@ -455,6 +476,62 @@ export class Telegram implements Client {
       if (!result) throw e;
     }
     return { ...describe(result), temporary: temporary(result) || undefined };
+  }
+  private async emojis(tg: TelegramClient) {
+    if (!this.standard.length) {
+      const all = await tg.call({ _: 'messages.getAvailableReactions', hash: 0 });
+      if (all._ === 'messages.availableReactions')
+        this.standard = all.reactions
+          .filter((r) => !r.inactive && (!r.premium || this.premium))
+          .map((r) => r.reaction);
+    }
+    return this.standard;
+  }
+  async reactions({ id }: Chat) {
+    // There they are tags, which stay out of the archive.
+    if (Number(id) === this.me) return [];
+    await this.online();
+    const tg = this.tg.withParams({ abortSignal: this.limit() });
+    try {
+      const all = await this.emojis(tg);
+      if (Number(id) > 0) return all;
+      const { full } = await tg.getFullChat(Number(id));
+      // The library itself forgets the ones of a small group.
+      const taken = 'availableReactions' in full ? full.availableReactions : undefined;
+      if (taken?._ === 'chatReactionsAll') return all;
+      if (taken?._ !== 'chatReactionsSome') return [];
+      const some = taken.reactions.flatMap((r) => (r._ === 'reactionEmoji' ? r.emoticon : []));
+      return all.filter((emoji) => some.includes(emoji));
+    } catch (e) {
+      throw new PublicError(reactionRefusal(e) ?? 'Telegram did not answer. Try again.');
+    }
+  }
+  async react(m: Message, emoji: string | null) {
+    const chat = Number(m.chat.id),
+      id = Number(m.id);
+    check(chat !== this.me, 'This chat takes no reactions from here.');
+    await this.online();
+    const tg = this.tg.withParams({ abortSignal: this.limit() });
+    try {
+      const known = emoji && (await this.emojis(tg)).find((other) => sameEmoji(other, emoji));
+      if (emoji && !known) throw new Refused(refusals.REACTION_INVALID);
+      const result = await tg.call({
+        _: 'messages.sendReaction',
+        peer: await tg.resolvePeer(chat),
+        msgId: id,
+        reaction: known ? [{ _: 'reactionEmoji', emoticon: known }] : [],
+      });
+      tg.handleClientUpdate(result);
+    } catch (e) {
+      // This one was already there.
+      if (!tl.RpcError.is(e, 'MESSAGE_NOT_MODIFIED')) {
+        const reason = reactionRefusal(e);
+        throw reason ? new Refused(reason) : e;
+      }
+    }
+    // With the ones of everybody else. The reaction is already there, even if nobody answers this.
+    const [now] = await tg.getMessages(chat, id).catch(() => []);
+    if (now) this.snapshot(now.reactions ?? unmarked(id, chat));
   }
   async download(m: Message) {
     const [source] = await this.tg.getMessages(Number(m.chat.id), Number(m.id)).catch(postpone);

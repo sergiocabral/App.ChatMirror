@@ -12,7 +12,7 @@ import { Store } from '../src/core/store.ts';
 import { Sessions } from '../src/core/sessions.ts';
 import { Cleanup } from '../src/modules/cleanup.ts';
 import { record } from '../src/modules/mirror.ts';
-import { applyReaction } from '../src/modules/reactions.ts';
+import { applyReaction, asEmoji, sameEmoji, usual } from '../src/modules/reactions.ts';
 import { parsePage, render } from '../src/modules/transcript.ts';
 import {
   dayMs,
@@ -23,6 +23,28 @@ import {
   type ReactionChange,
   type RecordData,
 } from '../src/core/model.ts';
+
+test('an emoji is one symbol, with its color, however it was typed', () => {
+  // A text without the mark for the color, as some keyboards and Telegram write it.
+  for (const [typed, emoji] of [
+    ['👍', '👍'],
+    [' ❤ ', '❤️'],
+    ['❤️', '❤️'],
+    ['❤‍🔥', '❤️‍🔥'],
+    ['🤷‍♂', '🤷‍♂️'],
+    ['☝🏽', '☝🏽'],
+    ['👩🏽‍💻', '👩🏽‍💻'],
+    ['🇧🇷', '🇧🇷'],
+    ['1️⃣', '1️⃣'],
+  ])
+    assert.equal(asEmoji(typed), emoji);
+  for (const other of ['', ' ', 'ok', '1', '#', '👍👍', '👍 👍', 'none', ':)', '\u200d'])
+    assert.equal(asEmoji(other), undefined, JSON.stringify(other));
+  assert.ok(sameEmoji('❤', '❤️'));
+  assert.ok(!sameEmoji('👍', '👍🏽'));
+  assert.equal(new Set(usual).size, usual.length);
+  assert.deepEqual(usual.map(asEmoji), usual);
+});
 
 const at = Date.now() - dayMs * 3;
 async function setup(t: TestContext, provider: Provider = 'whatsapp') {
@@ -241,6 +263,20 @@ test('WhatsApp reactions and removals use the original direct chat across phone 
   assert.equal(store.usage(a.id).messages, 1);
 });
 
+test('the same emoji counts together, also from a phone that leaves out its color', () => {
+  const m = { id: '1', chat: { id: chat, name: 'Trip' }, at, from: 'Ana', mine: false, text: 'Hi' };
+  const data: RecordData = { ...m, versions: [] };
+  for (const [i, emoji] of ['❤️', '❤', '👍'].entries())
+    applyReaction(data, { type: 'actor', actor: { id: 'p' + i, at: at + i }, emoji, observedAt: at + i });
+  assert.deepEqual(
+    data.reactions!.map((r) => [r.emoji, r.count]),
+    [
+      ['❤️', 2],
+      ['👍', 1],
+    ],
+  );
+});
+
 test('one reaction in a group counts once, whichever address the past gives to the person', () => {
   const m = { id: '1', chat: { id: chat, name: 'Trip' }, at, from: 'Ana', mine: false, text: 'Hi' };
   const data: RecordData = { ...m, versions: [] };
@@ -343,7 +379,8 @@ test('Telegram updates and imports share a snapshot without guessing missing ide
   tg.liveDuringHistory = new Set();
   update(anonymous);
   await tg.accept(message, true);
-  assert.deepEqual(cached().reactions, [{ emoji: '❤️', count: 7, actors: [] }]);
+  // Such a state is alike for everybody. The own reaction is still there.
+  assert.deepEqual(cached().reactions, [{ emoji: '❤️', count: 7, actors: [{ id: 'me' }] }]);
   assert.match(render(cached()), /partial.*❤️ × 7/);
   update({ ...reactions, reactionsAsTags: true });
   assert.equal(cached().reactionHistory?.length, 2);
