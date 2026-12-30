@@ -1146,6 +1146,7 @@ test('what others write pretends nothing, and what is pasted arrives as it is', 
   await chats('studio', 'Maya Chen');
   for (const [text, ...expected] of texts) {
     const links = bubbles.filter({ hasText: text }).locator('a');
+    await links.nth(expected.length - 1).waitFor();
     assert.deepEqual(await links.evaluateAll((all) => all.map((a) => a.getAttribute('href'))), expected);
     assert.deepEqual(await links.allInnerTexts(), expected);
     for (const link of await links.all()) assert.equal(await link.getAttribute('dir'), 'ltr');
