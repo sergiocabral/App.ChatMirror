@@ -19,9 +19,16 @@ import {
 } from '../core/model.ts';
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
 import { atomic, free, home } from '../core/disk.ts';
-import { reactionSummary } from '../modules/reactions.ts';
 import type { Entry } from '../modules/browse.ts';
-import { conversations, accountBlock, historyWindow, whatToKeep, wrap } from './terminal.ts';
+import {
+  accountBlock,
+  conversations,
+  emojiLines,
+  historyWindow,
+  messageBlock,
+  whatToKeep,
+  wrap,
+} from './terminal.ts';
 import { uploadFile } from './cli.ts';
 import type { Api } from './api.ts';
 const expand = (p: string) => (p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : path.resolve(p));
@@ -201,46 +208,83 @@ export async function menu(api: Api) {
       setProfile(name, { accounts, chats, permissions });
     }
   }
-  async function browse(
-    action: 'messages.list' | 'messages.search',
-    data: Record<string, unknown>,
-    ids = true,
-  ) {
-    const limit = 12;
-    for (let offset = 0; ; offset += limit) {
-      const rows = (await call(action, { ...data, limit, offset })) as RecordData[];
-      if (!rows.length) console.log(offset ? 'End of results.' : 'No matches.');
-      for (const row of rows) {
-        const flags = [
-          row.edited ? 'edited' : '',
-          row.deleted ? 'deleted at source' : '',
-          row.replyTo ? (ids ? 'reply to ' + clean(row.replyTo) : 'reply') : '',
-        ].filter(Boolean);
-        console.log(
-          '\n' +
-            new Date(row.at).toISOString() +
-            (ids ? '  ·  ' + clean(row.chat.id) + '  ·  ' + clean(row.id) : ''),
-        );
-        console.log(
-          (row.mine ? 'Me' : !ids && row.from === row.chat.id ? 'Contact' : clean(row.from)) +
-            (flags.length ? ' (' + flags.join(', ') + ')' : ''),
-        );
-        if (row.text) console.log('  ' + row.text.split('\n').map(clean).join('\n  '));
-        if (row.media)
-          console.log(
-            '  [File] ' +
-              clean(row.media.name) +
-              ' · ' +
-              (row.media.removed ? 'removed' : clean(row.media.file || row.media.error || 'pending')),
-          );
-        if (row.reactions) {
-          const last = row.reactionHistory?.at(-1);
-          const partial = last?.type === 'snapshot' && last.partial ? ' (partial)' : '';
-          console.log('  Reactions' + partial + ' · ' + clean(reactionSummary(row.reactions, !!partial)));
-        }
-      }
-      if (rows.length < limit || !(await yes('More results?'))) break;
+  // The messages of a chat or of a search, the newest first. A number chooses the one to react or reply to, so
+  // the page stays as it was read until the person asks for another.
+  async function browse(a: Account, data: { chat: string } | { text: string }, title: string, ids = true) {
+    const limit = 12,
+      sends = a.provider !== 'email',
+      inChat = 'chat' in data;
+    const read = async (offset: number) => {
+      // One more tells whether there are older ones.
+      const args = { account: a.id, ...data, limit: limit + 1, offset };
+      const found = (await call(inChat ? 'messages.list' : 'messages.search', args)) as RecordData[];
+      const rows = found.slice(0, limit);
+      console.log('\n' + wrap(`Messages / ${a.id} / ${title} · UTC`));
+      if (!rows.length) console.log(inChat ? 'No messages.' : 'No matches.');
+      rows.forEach((row, i) => console.log('\n' + messageBlock(row, i + 1, ids)));
+      return { rows, offset, older: found.length > limit };
+    };
+    let page = await read(0);
+    for (;;) {
+      const { rows, offset, older } = page;
+      const options = [
+        older && '[N] Older',
+        offset && '[P] Newer',
+        sends && rows.length && '[E] React  [R] Reply',
+        '[B] Back',
+      ];
+      console.log('\n' + options.filter(Boolean).join('  '));
+      const key = (await ask('> ')).toLowerCase();
+      if (key === 'b' || !key) return;
+      if (key === 'n' && older) page = await read(offset + limit);
+      else if (key === 'p' && offset) page = await read(offset - limit);
+      else if ((key === 'e' || key === 'r') && sends && rows.length)
+        await run(async () => {
+          const typed = await ask(`Message [1${rows.length > 1 ? '-' + rows.length : ''}]: `);
+          if (!typed) return;
+          const row = rows[Number(typed) - 1];
+          check(row, 'Choose a number from the list.');
+          if (key === 'e') await react(a, row);
+          else await write(a, { chat: row.chat.id, message: row.id });
+        });
     }
+  }
+  async function react(a: Account, row: RecordData) {
+    const at = { account: a.id, chat: row.chat.id };
+    const { emojis } = (await call('chats.reactions', at)) as { emojis: string[] };
+    if (!emojis.length) return console.log('This chat takes no reactions.');
+    const own = row.reactions?.some((r) => r.actors.some((actor) => actor.id === 'me'));
+    for (let shown = emojis.slice(0, 6); ; shown = emojis) {
+      const more = shown.length < emojis.length;
+      console.log(emojiLines(shown));
+      console.log(
+        [more && '[+] More', own && '[0] Remove mine', '[Enter] Cancel'].filter(Boolean).join('  '),
+      );
+      const typed = await ask('Number, or paste an emoji: ');
+      if (!typed) return;
+      if (typed === '+' && more) continue;
+      const chosen = /^\d+$/.test(typed) ? shown[Number(typed) - 1] : typed,
+        emoji = typed === '0' && own ? 'none' : chosen;
+      check(emoji, 'Choose a number from the list.');
+      const now = (await call('messages.react', { ...at, message: row.id, emoji })) as {
+        emoji: string | null;
+      };
+      console.log(now.emoji ? 'Reacted ' + now.emoji + '.' : 'Reaction removed.');
+      row.reactions = now.emoji ? [{ emoji: now.emoji, count: 1, actors: [{ id: 'me' }] }] : [];
+      return;
+    }
+  }
+  // Ask what to say, and send it only after the person confirms.
+  async function write(a: Account, to: { chat?: string; target?: string; message?: string }) {
+    const text = await ask('Message or caption: ');
+    const file = await ask('File path (optional): ');
+    if (!text && !file) return;
+    const key = randomUUID();
+    show({ account: a.id, ...to, text, file, key });
+    if (!(await yes('Send now?'))) return;
+    const upload = file ? await uploadFile(call, a.id, expand(file)) : undefined;
+    const op = 'message' in to ? 'messages.reply' : 'messages.send';
+    show(await call(op, { account: a.id, ...to, text, upload, key }));
   }
   async function discard(a: Account) {
     const chat = (await ask('Chat ID, the address of a sender (Enter for all): ')) || undefined;
@@ -262,43 +306,28 @@ export async function menu(api: Api) {
     const actions = email ? '[D] Delete: ' : '[S] Send  [R] Reply: ';
     const mode = (await ask('[L] Recent chats  [V] View by ID\n[F] Find text  ' + actions)).toLowerCase();
     if (email && mode === 'd') return discard(a);
-    const data = { account: a.id };
     if (mode === 'l')
       return conversations(
         a.id,
         ask,
         async (args) => (await call('chats.browse', args)) as { rows: Entry[]; total: number },
-        async (row, ids) => {
-          console.log(wrap('Read only · ' + row.label));
-          await browse('messages.list', { ...data, chat: row.id }, ids);
-          await ask('Enter to return to list: ');
-        },
+        (row, ids) => browse(a, { chat: row.id }, row.label, ids),
       );
-    if (mode === 'f') return browse('messages.search', { ...data, text: await ask('Search: ') });
+    if (mode === 'f') {
+      const text = await ask('Search: ');
+      return browse(a, { text }, 'Search · ' + text);
+    }
     if (!(email ? ['v'] : ['v', 's', 'r']).includes(mode)) return;
     const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
-    if (mode === 'v') return browse('messages.list', { ...data, chat });
-    const target = chat ? undefined : recipient(await ask('New recipient (+number or @username): '));
-    check(chat || /^(\+[1-9]\d{6,14}|@\w{4,32})$/.test(target!), 'Enter +country and number, or @username.');
-    const message = mode === 'r' ? await ask('Reply to message ID: ') : undefined;
-    const text = await ask('Message or caption: ');
-    const file = await ask('File path (optional): ');
-    const key = randomUUID();
-    show({ account: a.id, chat, target, message, text, file, key });
-    if (!(await yes('Send now?'))) return;
-    const upload = file ? await uploadFile(call, a.id, expand(file)) : undefined;
-    show(
-      await call(mode === 'r' ? 'messages.reply' : 'messages.send', {
-        ...data,
-        chat: chat || undefined,
-        target,
-        // Only a reply takes this field.
-        ...(message && { message }),
-        text,
-        upload,
-        key,
-      }),
-    );
+    if (mode === 'v') return browse(a, { chat }, chat);
+    if (mode === 'r') {
+      const message = await ask('Reply to message ID: ');
+      return message && write(a, { chat, message });
+    }
+    if (chat) return write(a, { chat });
+    const target = recipient(await ask('New recipient (+number or @username): '));
+    check(/^(\+[1-9]\d{6,14}|@\w{4,32})$/.test(target), 'Enter +country and number, or @username.');
+    await write(a, { target });
   }
   async function cleanup() {
     const id = await ask('Account alias (* for all managed accounts): ');

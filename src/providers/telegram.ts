@@ -8,15 +8,16 @@ import {
   MessageReactions,
   MtPeerNotFoundError,
   networkMiddlewares,
+  PeersIndex,
   TelegramClient,
   tl,
-  type PeersIndex,
   type Peer,
   type Message as TgMessage,
   type SentCode,
   type TelegramClientOptions,
 } from '@mtcute/node';
 import { atomic } from '../core/disk.ts';
+import { sameEmoji } from '../modules/reactions.ts';
 import {
   check,
   clean,
@@ -160,14 +161,19 @@ const refusals: Record<string, string> = {
   PRIVACY_PREMIUM_REQUIRED: 'This person only accepts messages from Telegram Premium.',
   MESSAGE_TOO_LONG: 'The message is too long for Telegram.',
   MEDIA_CAPTION_TOO_LONG: 'The text is too long for a message with a file.',
+  REACTION_INVALID: 'This chat does not take this reaction.',
+  REACTIONS_TOO_MANY: 'This message already has too many different reactions.',
+  PREMIUM_ACCOUNT_REQUIRED: 'Only Telegram Premium can do this.',
+  MESSAGE_ID_INVALID: 'Telegram no longer has this message.',
+  MSG_ID_INVALID: 'Telegram no longer has this message.',
 };
 // The library sent the same message again, after a connection that was lost.
 const duplicate = 'RANDOM_ID_DUPLICATE';
 // Only what Telegram answered. A lost connection says nothing about the message or the login.
-export function telegramRefusal(e: unknown) {
+export function telegramRefusal(e: unknown, act = 'write') {
   if (!tl.RpcError.is(e) || ![400, 403, 406, 420].includes(e.code) || e.text === duplicate) return;
   if (delay(e)) return `Telegram asks to wait ${duration(delay(e))} before trying again.`;
-  if (e.code === 403 && !refusals[e.text]) return 'Telegram does not let you write in this chat.';
+  if (e.code === 403 && !refusals[e.text]) return `Telegram does not let you ${act} in this chat.`;
   return refusals[e.text] ?? `Telegram refused this request: ${e.text}.`;
 }
 // A wait asked during a download holds every other one too.
@@ -208,6 +214,9 @@ export class Telegram implements Client {
   second = 1000;
   closed = false;
   me?: number;
+  private premium = false;
+  // The standard reactions, as Telegram writes them.
+  private standard: string[] = [];
   // A history page requested before a live update may arrive afterwards.
   liveDuringHistory?: Set<string>;
   abort = new AbortController();
@@ -297,6 +306,7 @@ export class Telegram implements Client {
     if (this.closed) return;
     if (pair) atomic(file, JSON.stringify({ apiId, apiHash }));
     this.me = me.id;
+    this.premium = me.isPremium;
     this.hooks.ready(String(me.id));
     tg.onRawUpdate.add(({ update, peers }) => this.updateReactions(update, peers));
     const ingest = (m: TgMessage) => {
@@ -455,6 +465,63 @@ export class Telegram implements Client {
       if (!result) throw e;
     }
     return { ...describe(result), temporary: temporary(result) || undefined };
+  }
+  private async emojis(tg: TelegramClient) {
+    if (!this.standard.length) {
+      const all = await tg.call({ _: 'messages.getAvailableReactions', hash: 0 });
+      if (all._ === 'messages.availableReactions')
+        this.standard = all.reactions
+          .filter((r) => !r.inactive && (!r.premium || this.premium))
+          .map((r) => r.reaction);
+    }
+    return this.standard;
+  }
+  async reactions({ id }: Chat) {
+    // There they are tags, which stay out of the archive.
+    if (Number(id) === this.me) return [];
+    await this.online();
+    const tg = this.tg.withParams({ abortSignal: this.limit() });
+    try {
+      const all = await this.emojis(tg);
+      if (Number(id) > 0) return all;
+      const { full } = await tg.getFullChat(Number(id));
+      // The library itself forgets the ones of a small group.
+      const taken = 'availableReactions' in full ? full.availableReactions : undefined;
+      if (taken?._ === 'chatReactionsAll') return all;
+      if (taken?._ !== 'chatReactionsSome') return [];
+      return taken.reactions.flatMap((r) => (r._ === 'reactionEmoji' ? r.emoticon : []));
+    } catch (e) {
+      throw new PublicError(telegramRefusal(e, 'react') ?? 'Telegram did not answer. Try again.');
+    }
+  }
+  async react(m: Message, emoji: string | null) {
+    const chat = Number(m.chat.id),
+      id = Number(m.id);
+    await this.online();
+    const tg = this.tg.withParams({ abortSignal: this.limit() });
+    try {
+      const known = emoji && (await this.emojis(tg)).find((other) => sameEmoji(other, emoji));
+      if (emoji && !known) throw new Refused(refusals.REACTION_INVALID);
+      const result = await tg.call({
+        _: 'messages.sendReaction',
+        peer: await tg.resolvePeer(chat),
+        msgId: id,
+        reaction: known ? [{ _: 'reactionEmoji', emoticon: known }] : [],
+      });
+      tg.handleClientUpdate(result);
+      // The answer usually has everyone's reactions to this message.
+      const update =
+        'updates' in result && result.updates.find((u) => u._ === 'updateMessageReactions' && u.msgId === id);
+      if (update) return this.updateReactions(update, PeersIndex.from(result));
+    } catch (e) {
+      const reason = telegramRefusal(e, 'react');
+      if (reason && !tl.RpcError.is(e, 'MESSAGE_NOT_MODIFIED')) throw new Refused(reason);
+      if (!reason) throw e;
+    }
+    const [now] = await tg.getMessages(chat, id);
+    if (now?.reactions) this.snapshot(now.reactions);
+    else if (now)
+      this.hooks.react(m.chat.id, m.id, { type: 'snapshot', reactions: [], observedAt: Date.now() });
   }
   async download(m: Message) {
     const [source] = await this.tg.getMessages(Number(m.chat.id), Number(m.id)).catch(postpone);

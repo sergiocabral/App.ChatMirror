@@ -1,5 +1,25 @@
 import type { Reaction, ReactionChange, Reactor, RecordData } from '../core/model.ts';
 
+// What people react with most. The first ones are at hand before the others.
+export const usual = [
+  ...['👍', '❤️', '😂', '😮', '😢', '🙏', '🔥', '🤣', '👏', '😁', '🎉', '💯', '😍', '🥰', '🤔', '👀'],
+  ...['✅', '👌', '🤝', '💪', '🙌', '🤞', '👋', '👎', '😊', '😉', '😘', '😎', '🤩', '🥳', '😅', '😇'],
+  ...['🤗', '🤪', '😋', '😬', '🙄', '😴', '😭', '😡', '🤯', '😱', '💔', '💙', '💚', '💛', '💜', '🤍'],
+  ...['🌹', '⭐', '✨', '⚡', '🚀', '🏆', '⚽', '🎁', '🎂', '🍻', '☕', '🎵', '💡', '📌', '💩', '🤡'],
+];
+// Many keyboards leave out the mark that asks for color, and Telegram never writes it.
+const plain = (emoji: string) => emoji.replaceAll('\ufe0f', '');
+export const sameEmoji = (one: string, other: string) => plain(one) === plain(other);
+// One emoji with its color, or nothing if the text is anything else.
+export function asEmoji(text: string) {
+  const typed = text.trim();
+  const colored = plain(typed).replace(
+    /(?!\p{Emoji_Presentation})\p{Extended_Pictographic}(?!\p{Emoji_Modifier})/gu,
+    '$&\ufe0f',
+  );
+  return [typed, colored].find((emoji) => /^\p{RGI_Emoji}$/v.test(emoji));
+}
+
 type Single = Extract<ReactionChange, { type: 'actor' }>;
 const time = (event: Single) => event.actor.at ?? event.observedAt;
 const server = ({ id }: Reactor) => id.split('@')[1];

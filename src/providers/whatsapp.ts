@@ -20,6 +20,7 @@ import {
   type WAMediaUploadFunction,
   type WAMessage,
   type AnyMessageContent,
+  type MiscMessageGenerationOptions,
   type WAMessageKey,
   type WASocket,
 } from '@whiskeysockets/baileys';
@@ -95,6 +96,8 @@ const key = (m: Message): WAMessageKey => ({
   fromMe: m.mine,
   participant: m.senderId,
 });
+// A reaction finds the messages of these by a number that is not kept here.
+const numbered = /@(newsletter|broadcast)$/;
 // A message from someone's broadcast list belongs to the conversation with that person.
 const placed = (k: WAMessageKey): WAMessageKey =>
   k.participant && !k.fromMe && k.remoteJid?.endsWith('@broadcast') && k.remoteJid !== 'status@broadcast'
@@ -240,10 +243,10 @@ const nicknames = (list: Named[]): Arrival => ({
   type: 'names',
   names: list.flatMap((c) => (c.id && c.notify ? [[c.id, c.notify] as [string, string]] : [])),
 });
-const refusal = (code?: string | null) =>
+const refusal = (code?: string | null, what = 'message') =>
   code === '463'
-    ? 'WhatsApp refused this message. This account may be limited from starting new conversations.'
-    : 'WhatsApp refused this message' + (/^\d{3}$/.test(code ?? '') ? ' (' + code + ')' : '') + '.';
+    ? `WhatsApp refused this ${what}. This account may be limited from starting new conversations.`
+    : `WhatsApp refused this ${what}${/^\d{3}$/.test(code ?? '') ? ' (' + code + ')' : ''}.`;
 
 // What a linked device has to remember by itself: how long messages last in a chat and since when, both in
 // seconds, and each part of the past that the phone announced and is not in the queue yet. An empty one is gone.
@@ -670,6 +673,33 @@ export class WhatsApp implements Client {
     check(match, 'No registered WhatsApp user found.');
     return contact(match.jid);
   }
+  // The library resolves before the server answers. If nobody answers in time, `late` hears it afterwards.
+  private async leave(
+    chat: string,
+    content: AnyMessageContent,
+    late: (raw: WAMessage, refused?: string) => void,
+    options: MiscMessageGenerationOptions & { upload?: WAMediaUploadFunction } = {},
+  ) {
+    const socket = this.socket!,
+      messageId = generateMessageIDV2(socket.user?.id);
+    const { promise, resolve } = Promise.withResolvers<BinaryNode>();
+    socket.ws.once('TAG:' + messageId, resolve);
+    const raw = await socket.sendMessage(chat, content, { ...options, messageId }).catch((error) => {
+      // A closed connection does not take the message at all.
+      throw error?.output?.statusCode === DisconnectReason.connectionClosed
+        ? new Refused('No connection to WhatsApp. Nothing was sent.')
+        : error;
+    });
+    check(raw, 'Missing WhatsApp acknowledgement.');
+    const refused = ({ attrs }: BinaryNode) =>
+      attrs.error ? refusal(attrs.error, 'react' in content ? 'reaction' : 'message') : undefined;
+    // A connection that ends says nothing about the message.
+    const answer = await Promise.race([promise, this.pause(15 * this.second).catch(() => {})]);
+    const reason = answer && refused(answer);
+    if (reason) throw new Refused(reason);
+    if (!answer) void promise.then((answer) => late(raw, refused(answer))).catch(() => {});
+    return { raw, confirmed: !!answer };
+  }
   async send(o: Outgoing): Promise<Sent> {
     const f = o.attachment,
       socket = this.socket!;
@@ -692,35 +722,44 @@ export class WhatsApp implements Client {
           : 'WhatsApp did not answer. Nothing was sent.',
       );
     });
-    const messageId = generateMessageIDV2(socket.user?.id);
     // The message itself only leaves after its file.
     const upload: WAMediaUploadFunction = (...file) =>
       socket.waUploadToServer(...file).catch(() => {
         throw new Refused('The file did not reach WhatsApp. Nothing was sent.');
       });
-    // The library resolves before the server answers.
-    const { promise, resolve } = Promise.withResolvers<BinaryNode>();
-    socket.ws.once('TAG:' + messageId, resolve);
-    const options = { quoted, messageId, ephemeralExpiration, upload };
-    const raw = await socket.sendMessage(o.chat.id, content, options).catch((error) => {
-      // A closed connection does not take the message at all.
-      throw error?.output?.statusCode === DisconnectReason.connectionClosed
-        ? new Refused('No connection to WhatsApp. Nothing was sent.')
-        : error;
-    });
-    const m = raw && whatsappMessage(raw, true);
-    check(m, 'Missing WhatsApp acknowledgement.');
-    const sent: Sent = { ...m, temporary: !!ephemeralExpiration || undefined };
-    // A connection that ends says nothing about the message.
-    const answer = await Promise.race([promise, this.pause(15 * this.second).catch(() => {})]);
-    if (!answer) {
-      void promise
-        .then(({ attrs }) => this.hooks.outcome(messageId, attrs.error ? refusal(attrs.error) : undefined))
-        .catch(() => {});
-      throw new Uncertain(sent);
-    }
-    if (answer.attrs.error) throw new Refused(refusal(answer.attrs.error));
+    const { raw, confirmed } = await this.leave(
+      o.chat.id,
+      content,
+      (raw, refused) => this.hooks.outcome(raw.key.id!, refused),
+      { quoted, ephemeralExpiration, upload },
+    );
+    const sent: Sent = { ...whatsappMessage(raw, true)!, temporary: !!ephemeralExpiration || undefined };
+    if (!confirmed) throw new Uncertain(sent);
     return sent;
+  }
+  async reactions({ id }: Chat) {
+    return numbered.test(id) ? [] : undefined;
+  }
+  async react(m: Message, emoji: string | null) {
+    const target = key(m);
+    check(!numbered.test(m.chat.id), 'This chat takes no reactions from here.');
+    // The others find a message of a group by its author.
+    check(
+      m.mine || m.senderId || !m.chat.id.endsWith('@g.us'),
+      'The author of this message is not known yet, so WhatsApp would not find it.',
+    );
+    // The library does not tell what leaves from here.
+    const accepted = ({ key, message }: WAMessage) =>
+      whatsappReaction(this.hooks.react, target, { ...message!.reactionMessage, key });
+    const { raw, confirmed } = await this.leave(
+      m.chat.id,
+      { react: { text: emoji ?? '', key: target } },
+      (raw, refused) => {
+        if (!refused) accepted(raw);
+      },
+    );
+    if (!confirmed) throw new Uncertain();
+    accepted(raw);
   }
   // WhatsApp keeps files for some weeks. After that only the phone can send one again, one at a time.
   private async renew(raw: WAMessage, tries: number): Promise<WAMessage> {

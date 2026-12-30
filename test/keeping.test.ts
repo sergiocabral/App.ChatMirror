@@ -369,6 +369,73 @@ test('the files that are here leave with a confirmation, and only from chats tha
   assert.equal(files().length, 3);
 });
 
+test('files that wait for space come as soon as others leave, by release or by cleanup', async (t) => {
+  const { m, store, sessions, file, call, keep, serve, fetch, asked, states, tmp } = await fixture(t);
+  const large = { media: { name: 'video.mp4', mime: 'video/mp4', size: 40000 } },
+    old = { ...large, at: Date.now() - 3 * dayMs };
+  const bring = async () =>
+    (async function* () {
+      yield Buffer.alloc(40000);
+    })();
+  // Whether each one still has to wait before the next try.
+  const waits = () =>
+    Object.fromEntries(
+      store
+        .all<{ id: string; after: number }>('SELECT id,after FROM attempts ORDER BY id')
+        .map(({ id, after }) => [id, after > Date.now()]),
+    );
+  // The account has nothing else to look for in the next minutes.
+  const rests = () =>
+    until(() => {
+      sessions.tick();
+      return sessions.clients.get('demo')!.media > Date.now() + 1000000;
+    });
+  serve(bring);
+  await file(team, 'one', old);
+  await fetch();
+  await call('accounts.configure', { quota: 70000 });
+  await file(club, 'two', old);
+  await fetch();
+  // Another account shares the disk, and this one waits for something else.
+  store.add('other', 'telegram', path.join(tmp, 'other'), 0, 1000);
+  store.run("UPDATE accounts SET identity=id WHERE id='other'");
+  m.verify(store.account('other'), true);
+  m.ingest(store.account('other'), {
+    ...{ id: 'far', chat: news, from: news.name, mine: false, text: '', at: Date.now(), ...large },
+  });
+  await m.fetchOne(store.account('other'), { download: bring }, () => true);
+  serve(async () => {
+    throw new Later(3600000);
+  });
+  await file(club, 'late');
+  await rests();
+  serve(bring);
+  asked.length = 0;
+  assert.deepEqual(waits(), { far: true, late: true, two: true });
+  // Nothing leaves with a preview, so nothing comes.
+  await keep({ chat: team.id, keep: 'text' });
+  const { confirmation } = await call<Released>('attachments.release', { chat: team.id });
+  await rests();
+  assert.deepEqual(waits(), { far: true, late: true, two: true });
+  await call('attachments.release', { chat: team.id, confirmation });
+  assert.deepEqual(waits(), { far: false, late: true, two: false });
+  sessions.tick();
+  await until(() => states().two === '');
+  assert.deepEqual(asked, ['two']);
+
+  await file(club, 'three', large);
+  await rests();
+  assert.equal(waits().three, true);
+  const [plan] = await call<{ confirmation: string }[]>('cleanup.preview', {
+    olderThan: '2d',
+    part: 'media',
+  });
+  await call('cleanup.confirm', { confirmation: plan!.confirmation });
+  sessions.tick();
+  await until(() => states().three === '');
+  assert.deepEqual(asked, ['two', 'three']);
+});
+
 test('a file that is asked for again stays, also while the earlier one still has to leave', async (t) => {
   const { m, store, file, call, keep, serve, fetch, states, account, tmp } = await fixture(t);
   serve(async () => ten());

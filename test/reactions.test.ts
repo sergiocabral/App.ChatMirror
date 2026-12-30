@@ -12,7 +12,7 @@ import { Store } from '../src/core/store.ts';
 import { Sessions } from '../src/core/sessions.ts';
 import { Cleanup } from '../src/modules/cleanup.ts';
 import { record } from '../src/modules/mirror.ts';
-import { applyReaction } from '../src/modules/reactions.ts';
+import { applyReaction, asEmoji, sameEmoji, usual } from '../src/modules/reactions.ts';
 import { parsePage, render } from '../src/modules/transcript.ts';
 import {
   dayMs,
@@ -23,6 +23,28 @@ import {
   type ReactionChange,
   type RecordData,
 } from '../src/core/model.ts';
+
+test('an emoji is one symbol, with its color, however it was typed', () => {
+  // A text without the mark for the color, as some keyboards and Telegram write it.
+  for (const [typed, emoji] of [
+    ['👍', '👍'],
+    [' ❤ ', '❤️'],
+    ['❤️', '❤️'],
+    ['❤‍🔥', '❤️‍🔥'],
+    ['🤷‍♂', '🤷‍♂️'],
+    ['☝🏽', '☝🏽'],
+    ['👩🏽‍💻', '👩🏽‍💻'],
+    ['🇧🇷', '🇧🇷'],
+    ['1️⃣', '1️⃣'],
+  ])
+    assert.equal(asEmoji(typed), emoji);
+  for (const other of ['', ' ', 'ok', '1', '#', '👍👍', '👍 👍', 'none', ':)', '\u200d'])
+    assert.equal(asEmoji(other), undefined, JSON.stringify(other));
+  assert.ok(sameEmoji('❤', '❤️'));
+  assert.ok(!sameEmoji('👍', '👍🏽'));
+  assert.equal(new Set(usual).size, usual.length);
+  assert.deepEqual(usual.map(asEmoji), usual);
+});
 
 const at = Date.now() - dayMs * 3;
 async function setup(t: TestContext, provider: Provider = 'whatsapp') {

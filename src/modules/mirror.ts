@@ -151,7 +151,7 @@ export class Mirror {
       id,
     );
   }
-  message(a: Account, chat: string, id: string): Message {
+  message(a: Account, chat: string, id: string): RecordData & Pick<Message, 'pointer'> {
     const row = this.row(a, chat, id);
     check(row, 'Message not found.');
     return { ...record(row), pointer: row.pointer || undefined };

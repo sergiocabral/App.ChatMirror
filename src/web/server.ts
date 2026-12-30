@@ -47,9 +47,11 @@ const allowed = new Set([
   'chats.browse',
   'chats.usage',
   'chats.keep',
+  'chats.reactions',
   'messages.search',
   'messages.send',
   'messages.reply',
+  'messages.react',
   'messages.status',
   'messages.delete',
   'attachments.upload',
@@ -74,6 +76,7 @@ const files = new Map([
   ['/keeping.js', 'text/javascript'],
   ['/outbox.js', 'text/javascript'],
   ['/profiles.js', 'text/javascript'],
+  ['/react.js', 'text/javascript'],
   ['/visits.js', 'text/javascript'],
 ]);
 const versioned = '/' + pkg.version + '/';

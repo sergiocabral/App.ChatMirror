@@ -1075,13 +1075,87 @@ audio {
   max-width: 100%;
 }
 .reaction {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px;
+  padding: 0;
   font-size: 0.8rem;
-  padding: 3px 6px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.reaction span {
+  max-width: 100%;
+  padding: 3px 7px;
   color: var(--accent);
   background: var(--surface);
   border: 1px solid var(--stroke);
   border-radius: 16px;
-  overflow-wrap: anywhere;
+}
+.reaction .own {
+  background: var(--soft);
+  border-color: var(--accent);
+}
+.reactions {
+  inset: auto;
+  margin: 0;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  box-shadow: 0 8px 28px #0003;
+}
+.reactions:popover-open {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.reactions.whole {
+  width: min(100vw - 16px, 366px);
+}
+.reactions > .muted {
+  padding: 8px;
+}
+.reactions > form {
+  flex: 1 0 100%;
+}
+.reactions[aria-busy='true'] {
+  cursor: progress;
+}
+.reactions[aria-busy='true'] > * {
+  opacity: 0.55;
+  pointer-events: none;
+}
+.emojis {
+  display: flex;
+  flex-wrap: wrap;
+}
+.whole .emojis {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
+  justify-items: center;
+  width: 100%;
+  max-height: min(352px, 45vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Some computers have a font without colors for a part of them. */
+.symbol {
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
+  font-weight: 400;
+}
+.emoji {
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  font-size: 1.4rem;
+  line-height: 1;
+}
+.emoji[aria-pressed='true'] {
+  background: var(--soft);
+  border-color: var(--accent);
 }
 .more-text {
   align-self: flex-start;
@@ -1166,8 +1240,12 @@ audio {
   .reaction {
     min-height: 36px;
   }
-  .reaction {
-    padding-inline: 11px;
+  .reaction span {
+    padding: 6px 10px;
+  }
+  .emoji {
+    width: 44px;
+    height: 44px;
   }
 }
 @media (max-width: 950px) {

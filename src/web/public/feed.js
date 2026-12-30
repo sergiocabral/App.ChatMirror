@@ -3,6 +3,7 @@ import {
   button,
   bytes,
   call,
+  count,
   el,
   fold,
   icon,
@@ -16,6 +17,7 @@ import {
   tool,
   when,
 } from './ui.js';
+import { face, isOwn, reactionPicker } from './react.js';
 
 export const stamp = (at) =>
   new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
@@ -270,6 +272,7 @@ export function places(node, words, parts) {
   }
   return ranges;
 }
+const reactor = ({ id, name }) => (id === 'me' ? 'You' : name || id);
 function details(m) {
   const content = stack();
   if (m.versions.length) {
@@ -281,14 +284,14 @@ function details(m) {
     for (const r of m.reactionHistory) {
       const description =
         r.type === 'actor'
-          ? (r.actor.name || r.actor.id) + (r.emoji ? ' reacted ' + r.emoji : ' removed a reaction')
+          ? reactor(r.actor) + (r.emoji ? ' reacted ' + face(r.emoji) : ' removed a reaction')
           : r.reactions
               .map(
                 (g) =>
-                  g.emoji +
+                  face(g.emoji) +
                   ' × ' +
                   g.count +
-                  (g.actors.length ? ' · ' + g.actors.map((a) => a.name || a.id).join(', ') : ''),
+                  (g.actors.length ? ' · ' + g.actors.map(reactor).join(', ') : ''),
               )
               .join(' · ') || 'No reactions';
       content.append(stack(muted(when(r.observedAt)), el('p', '', description)));
@@ -301,8 +304,18 @@ function details(m) {
 const size = 200;
 export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd, moved }) {
   const feed = el('div', 'feed'),
-    pill = button('', latest, 'pill'),
-    box = el('div', 'feed-area', feed, pill);
+    pill = button('', latest, 'pill');
+  const picker = receiveOnly
+    ? undefined
+    : reactionPicker({
+        account,
+        chat: () => chat,
+        find: (id) => find(id),
+        anchor: (id) => [...feed.children].find((n) => n.dataset.id === id)?.querySelector('.react'),
+        within: feed,
+        done: () => refresh(),
+      });
+  const box = el('div', 'feed-area', feed, pill, picker?.box);
   feed.tabIndex = -1;
   pill.hidden = true;
   let rows = [],
@@ -347,13 +360,17 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     end = nearEnd();
     if (end) fresh = 0;
     reached();
+    picker?.place();
     // The rest comes by itself. The buttons stay for a failure and for the keyboard.
     const below = feed.scrollHeight - feed.scrollTop - feed.clientHeight;
     if (!growing && rows.length && ((older && feed.scrollTop < 200) || (newer && below < 200)))
       extend(older && feed.scrollTop < 200 ? 'older' : 'newer').catch(() => {});
   };
   // The field below grows with the text.
-  const resized = new ResizeObserver(() => end && toEnd());
+  const resized = new ResizeObserver(() => {
+    if (end) toEnd();
+    picker?.place();
+  });
   resized.observe(feed);
   const find = (id) => rows.find((m) => m.id === id);
   // One that is taller than the screen is read from its beginning.
@@ -371,6 +388,18 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
       feed.scrollTop += first.top - view.top - view.height / 2;
   }
   const action = (label, glyph, fn) => tool(label, glyph, fn, 'act');
+  // Who reacted is in the details.
+  function reactions(m) {
+    const b = button('', () => details(find(m.id) ?? m), 'reaction');
+    const names = m.reactions.map((r) => {
+      const symbol = face(r.emoji),
+        total = ' ' + count(r.count);
+      b.append(el('span', isOwn(r) ? 'own' : '', el('b', 'symbol', symbol), total));
+      return symbol + total + (isOwn(r) ? ' with yours' : '');
+    });
+    b.ariaLabel = 'Reactions: ' + names.join(', ');
+    return b;
+  }
   const message = (m, name, old) => {
     const node = old ?? el('article');
     node.className =
@@ -408,15 +437,10 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
       ],
       [
         'foot',
-        [m.at, m.edited, m.deleted, m.reactions, m.versions.length, m.reactionHistory?.length],
+        [m.at, m.edited, m.deleted, m.trimmed, m.reactions, m.versions.length, m.reactionHistory?.length],
         () => {
           const foot = row(
-            m.reactions?.length > 0 &&
-              button(
-                m.reactions.map((x) => x.emoji + ' ' + x.count).join('  '),
-                () => details(find(m.id) ?? m),
-                'reaction',
-              ),
+            m.reactions?.length > 0 && reactions(m),
             (m.versions.length > 0 || m.reactionHistory?.length > 0) &&
               action('Message details', 'clock', () => details(find(m.id) ?? m)),
             space(),
@@ -425,7 +449,13 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
           time.title = when(m.at);
           foot.append(time);
           if (remove) foot.append(action('Delete email', 'trash', () => remove(find(m.id) ?? m)));
-          else if (reply && !m.deleted) foot.append(action('Reply', 'reply', () => reply(find(m.id) ?? m)));
+          if (picker && !m.deleted && !m.trimmed) {
+            const react = tool('React', 'smile', (_here, e) => picker.toggle(m.id, e), 'act react');
+            // A press on it does not count as one outside of the emojis.
+            react.popoverTargetElement = picker.box;
+            foot.append(react);
+          }
+          if (reply && !m.deleted) foot.append(action('Reply', 'reply', () => reply(find(m.id) ?? m)));
           foot.classList.add('bubble-foot');
           return foot;
         },
@@ -474,6 +504,7 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     if (end) toEnd();
     else if (anchor) feed.scrollTop += anchor.getBoundingClientRect().top - before;
     reached();
+    picker?.update();
   }
   // One request at a time, so that a slow answer never undoes a newer one.
   function inTurn(at, use) {
@@ -622,6 +653,7 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     // Without a chat, only what is leaving to a new recipient.
     async open(id, { at, words, since, names } = {}) {
       chat = id;
+      picker?.reset();
       sought = words;
       visit = since;
       opened = undefined;

@@ -7,7 +7,7 @@ import { dayMs, LoginRequired } from '../src/core/model.ts';
 import { Api } from '../src/interfaces/api.ts';
 import { uploadFile } from '../src/interfaces/cli.ts';
 import type { Telegram } from '../src/providers/telegram.ts';
-import { telegram } from './telegram-server.ts';
+import { me, telegram } from './telegram-server.ts';
 import { until } from './until.ts';
 
 const now = Date.now();
@@ -304,6 +304,114 @@ test('signing in explains a wrong code and asks again', async (t) => {
     'Telegram did not accept this code. Try again.',
     'One-time login code sent by Telegram: ',
   ]);
+});
+
+const team = () => ({
+  id: 500,
+  name: 'Team',
+  group: 'chat' as const,
+  takes: ['🔥', '👍'],
+  messages: [{ id: 50, at: now - dayMs, text: 'Release tonight', others: ['👍', '🔥'] }],
+});
+const news = () => ({
+  id: 900,
+  name: 'News',
+  group: 'channel' as const,
+  takes: [] as string[],
+  messages: [{ id: 90, at: now - dayMs, text: 'Nothing new' }],
+});
+test('each chat tells which reactions it takes, and what everyone thinks is kept', async (t) => {
+  const { server, sessions, account, store, saved, status } = await telegram(t);
+  // This one takes every reaction.
+  const club = { ...team(), id: 600, name: 'Club', takes: undefined };
+  server.people = [...people(), team(), news(), club];
+  await sessions.connect(account());
+  await until(() => saved().length === 9 && !status().syncing);
+  const api = new Api(sessions);
+  const taken = (chat: string) => api.call('owner', 'chats.reactions', { account: 'demo', chat });
+  const react = (chat: string, message: string, emoji: string) =>
+    api.call('owner', 'messages.react', { account: 'demo', chat, message, emoji });
+  const now = (id: string) => {
+    const { data } = store.one<{ data: string }>('SELECT data FROM messages WHERE id=?', id)!;
+    return JSON.parse(data).reactions?.map((r: any) => [r.emoji, r.count, r.actors.map((a: any) => a.id)]);
+  };
+  // The most used come first, with their color.
+  const all = ['👍', '❤️', '🔥', '🤣', '😁', '👎', '🕊️', '❤️‍🔥'];
+  assert.deepEqual(await taken('77'), { emojis: all, any: false });
+  assert.deepEqual(await taken('-500'), { emojis: ['👍', '🔥'], any: false });
+  assert.deepEqual(await taken('-1000000000900'), { emojis: [], any: false });
+  assert.deepEqual(await sessions.client(account()).reactions!({ id: '-600', name: 'Club' }), [
+    ...['❤', '👍', '👎', '🔥', '😁', '🤣', '🕊', '❤‍🔥'],
+  ]);
+  // They are tags in the own chat.
+  assert.deepEqual(await sessions.client(account()).reactions!({ id: String(me), name: 'Rae' }), []);
+  assert.equal(server.calls.filter((c) => c === 'messages.getAvailableReactions').length, 1);
+
+  const start = server.calls.length;
+  await react('77', '1', '❤️');
+  assert.deepEqual(now('1'), [['❤', 1, ['me']]]);
+  const others = [
+    ['👍', 1, []],
+    ['🔥', 1, []],
+  ];
+  assert.deepEqual(now('50'), others);
+  await react('-500', '50', '👍');
+  assert.deepEqual(now('50'), [['👍', 2, ['me']], others[1]]);
+  // It was already there.
+  await react('-500', '50', '👍');
+  await react('-500', '50', '🔥');
+  assert.deepEqual(now('50'), [others[0], ['🔥', 2, ['me']]]);
+  await react('-500', '50', 'none');
+  assert.deepEqual(now('50'), others);
+  await assert.rejects(react('-500', '50', '❤️'), /This chat does not take this reaction/);
+  // Telegram has no such reaction at all.
+  await assert.rejects(react('77', '1', '😂'), /This chat does not take this reaction/);
+  assert.deepEqual(server.reacted, [
+    [1, '❤'],
+    [50, '👍'],
+    [50, '👍'],
+    [50, '🔥'],
+    [50, undefined],
+  ]);
+  // An answer without the new state.
+  server.brief = true;
+  await react('77', '1', '👍');
+  assert.deepEqual(now('1'), [['👍', 1, ['me']]]);
+  await react('77', '1', 'none');
+  assert.deepEqual(now('1'), []);
+  // What came with the answers counts, so nothing is missing when the next message arrives.
+  server.push(server.people[0], 3, 'After all');
+  await until(() => saved().includes('After all'));
+  assert.deepEqual(
+    server.calls.slice(start).filter((c) => c === 'updates.getDifference'),
+    [],
+  );
+  server.people[0].messages = [];
+  await assert.rejects(react('77', '1', '👍'), /Telegram no longer has this message/);
+  server.fail = (method) => ({ code: 403, text: 'CHAT_' + method });
+  await assert.rejects(react('-500', '50', '👍'), /Telegram does not let you react in this chat/);
+  await assert.rejects(taken('-500'), /Telegram does not let you react in this chat/);
+});
+
+test('a reaction that Telegram does not confirm may be tried again', async (t) => {
+  const { server, sessions, account, saved, status } = await telegram(t);
+  server.people = [...people(), team()];
+  await sessions.connect(account());
+  await until(() => saved().length === 7 && !status().syncing);
+  const api = new Api(sessions);
+  const react = () =>
+    api.call('owner', 'messages.react', { account: 'demo', chat: '-500', message: '50', emoji: '👍' });
+  server.mute = true;
+  await assert.rejects(react(), /Nobody confirmed this reaction. Try again/);
+  server.mute = false;
+  assert.deepEqual(await react(), { chat: '-500', message: '50', emoji: '👍' });
+  await server.away();
+  await until(() => status().status !== 'connected');
+  await assert.rejects(react(), /No connection to Telegram. Nothing was sent/);
+  await assert.rejects(
+    api.call('owner', 'chats.reactions', { account: 'demo', chat: '-500' }),
+    /No connection to Telegram/,
+  );
 });
 
 test('a refused message tells why and one that deletes itself still counts as sent', async (t) => {

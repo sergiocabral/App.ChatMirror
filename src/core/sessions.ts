@@ -392,9 +392,14 @@ export class Sessions {
   }
   configure(a: Account, quota: number) {
     this.s.run('UPDATE accounts SET quota=? WHERE id=?', quota, a.id);
-    // Files that did not fit may fit now.
-    this.s.run('UPDATE attempts SET after=0 WHERE account=?', a.id);
-    this.wake(a.id);
+    this.roomier();
+  }
+  // Files that did not fit may fit now, in any account, because all of them share the disk.
+  roomier() {
+    this.s.run(`UPDATE attempts SET after=0 WHERE after>0 AND EXISTS (SELECT 1 FROM messages m
+ WHERE m.account=attempts.account AND m.chat=attempts.chat AND m.id=attempts.id AND m.download='pending'
+  AND json_extract(m.data,'$.media.error')='waiting for space')`);
+    for (const id of this.clients.keys()) this.wake(id);
   }
   sync(a: Account, r: Running) {
     if (!r.client || r.history || !this.live(a, r)) return;

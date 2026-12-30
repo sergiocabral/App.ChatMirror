@@ -1,6 +1,6 @@
 # App.ChatMirror
 
-Mirror multiple personal WhatsApp and Telegram accounts and [email inboxes](./docs/operations.md#email-inboxes) to local Markdown files and attachments. Browse and search everything, and send and reply on WhatsApp and Telegram, from the terminal, an authorized SSH client or the [optional web interface](./docs/web.md).
+Mirror multiple personal WhatsApp and Telegram accounts and [email inboxes](./docs/operations.md#email-inboxes) to local Markdown files and attachments. Browse and search everything, and send, reply and react on WhatsApp and Telegram, from the terminal, an authorized SSH client or the [optional web interface](./docs/web.md).
 
 ## Quick start
 
@@ -21,7 +21,7 @@ Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror
 
 The initial import requests **30 days** of available history by default, or the whole inbox for email. New messages accumulate until you clean up. Files are saved too, unless you [choose what each chat keeps](./docs/operations.md#what-to-keep), for example only the text of large groups and channels that you just follow. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
-Open an archived message to see its [reactions and observed history](./docs/operations.md#reactions). The terminal shows current reactions. JSON clients also receive the history. Existing archives work in place.
+[React with an emoji](./docs/operations.md#react) from the page, the terminal or a command. An archived message shows its [reactions and observed history](./docs/operations.md#reactions). The terminal shows current reactions. JSON clients also receive the history. Existing archives work in place.
 
 ## Start and manage accounts
 
@@ -30,18 +30,18 @@ Run one instance at a time. `npm start` reconnects saved accounts and opens the 
 | Menu key      | Action                                                         |
 | ------------- | -------------------------------------------------------------- |
 | A / I / C / R | Add, connect, configure or remove an account                   |
-| M / S         | Read and send messages, delete emails or manage sync           |
+| M / S         | Read, send, react, delete emails or manage sync                |
 | D / L         | Check disk space or preview and confirm local cleanup          |
 | W             | Show web status, enable or disable web access, change the port |
 | P / Q         | Manage remote access profiles or quit                          |
 
 Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.0.1:8787](http://127.0.0.1:8787). ChatMirror remembers this setting in both terminal and headless mode. **Anyone who can reach the port has full owner access, without a login.** Use only a trusted machine and a [private SSH tunnel](./docs/web.md#connecting-over-ssh).
 
-Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
+Choose **M → alias → L** for recent conversations. Select a number to read, then **E** to react or **R** to reply. **/** finds a name or known phone, **C** shows contacts without messages and **I** shows exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
-### Upgrading to 1.7.0
+### Upgrading to 1.8.0
 
-Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Everything goes on being saved until you [choose otherwise](./docs/operations.md#what-to-keep). Earlier versions ignore these choices, so going back to one of them saves everything new again. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that earlier versions ignore, so you can go back. Reload any open web page.
+Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Everything goes on being saved until you [choose otherwise](./docs/operations.md#what-to-keep). Versions before 1.7.0 ignore these choices, so going back to one of them saves everything new again. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that earlier versions ignore, so you can go back. Reload any open web page.
 
 ### Upgrading to 1.2.1
 
