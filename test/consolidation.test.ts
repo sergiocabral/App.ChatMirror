@@ -130,6 +130,10 @@ test('migration rebuilds verified singles and pairs, media, history, receipts an
   assert.ok(m.row(a, '333@lid', 'unverified') && m.row(a, '111@g.us', 'group'));
   const api = new Api(new Sessions(s));
   await assert.rejects(api.call('owner', 'messages.list', { account, chat: phone }), /Retired chat ID/);
+  await assert.rejects(
+    api.call('owner', 'chats.keep', { account, chat: [lid, phone], keep: 'text' }),
+    /Retired chat ID/,
+  );
   await assert.rejects(api.call('reader', 'chats.map', { account }), /Permission/);
   assert.equal(((await api.call('owner', 'chats.map', { account })) as unknown[]).length, 2);
   m.detach(a);

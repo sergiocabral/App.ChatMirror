@@ -299,6 +299,10 @@ test('a chat that keeps nothing saves no new message, and what it has still chan
   await keep({ chat: news.id, keep: 'text' });
   const back = await keep({ chat: news.id, keep: 'default' });
   assert.deepEqual([back.changed, !!back.confirmation], [false, true]);
+  await assert.rejects(
+    keep({ chat: news.id, keep: 'nothing', confirmation: back.confirmation }),
+    /Preview again/,
+  );
   await receive({ ...news, id: '-1010', name: 'Sports news' }, 'never');
   assert.equal(store.usage('demo').messages, 4);
   const listed = async (query: string) =>
@@ -480,6 +484,7 @@ test('without its folder, only the files that are kept are asked for again', asy
   // The same when the index comes from the pages.
   await m.flushAll(account());
   m.detach(account());
+  await assert.rejects(call('attachments.release'), /detached archive/);
   m.reindex(account());
   assert.deepEqual(states(), { one: 'skipped', photo: 'failed' });
 });
