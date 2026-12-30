@@ -489,7 +489,7 @@ test('the menu reacts and replies to a message by its number, and leaves it alon
   assert.equal(kept.match(/Messages \/ demo \/ ana chat/g)?.length, 1);
   // Before any of them, an empty answer only goes back.
   const empty = [['f'], ['v'], ['r'], ['r', 'mia'], ['s', '']].flatMap((keys) => ['m', 'demo', ...keys, '']);
-  assert.doesNotMatch(run(...empty), /Error|Send now/);
+  assert.doesNotMatch(run('m', '', ...empty), /Error|Send now/);
   // Without a text and a file there is nothing to confirm.
   assert.doesNotMatch(run(...open, 'r', '1', '', ''), /Send now/);
   assert.match(kept, /KEPT undefined/);

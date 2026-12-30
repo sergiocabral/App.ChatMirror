@@ -459,17 +459,27 @@ test('the last reaction chosen stays, and what others do never hides or brings b
 });
 
 test('a reaction that Telegram does not confirm may be tried again', async (t) => {
-  const { server, sessions, account, saved, status } = await telegram(t);
+  const { server, sessions, account, store, saved, status } = await telegram(t);
   server.people = [...people(), team()];
   await sessions.connect(account());
   await until(() => saved().length === 7 && !status().syncing);
   const api = new Api(sessions);
-  const react = () =>
-    api.call('owner', 'messages.react', { account: 'demo', chat: '-500', message: '50', emoji: '👍' });
+  const react = (emoji = '👍') =>
+    api.call('owner', 'messages.react', { account: 'demo', chat: '-500', message: '50', emoji });
   server.hold = 'messages.sendReaction';
   await assert.rejects(react(), /Nobody confirmed this reaction. Try again/);
   server.hold = undefined;
   assert.deepEqual(await react(), { chat: '-500', message: '50', emoji: '👍' });
+  // It counts once Telegram takes it, although nobody answers what comes next.
+  server.fail = (method) =>
+    method.endsWith('getMessages') ? { code: 420, text: 'FLOOD_WAIT_30' } : undefined;
+  assert.deepEqual(await react('🔥'), { chat: '-500', message: '50', emoji: '🔥' });
+  const own = () => {
+    const { data } = store.one<{ data: string }>("SELECT data FROM messages WHERE id='50'")!;
+    return JSON.parse(data).reactions.find((r: any) => r.actors.some((a: any) => a.id === 'me')).emoji;
+  };
+  await until(() => own() === '🔥');
+  server.fail = () => undefined;
   await server.away();
   await until(() => status().status !== 'connected');
   await assert.rejects(react(), /No connection to Telegram. Nothing was sent/);

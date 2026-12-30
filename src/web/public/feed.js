@@ -389,6 +389,17 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
       feed.scrollTop += first.top - view.top - view.height / 2;
   }
   const action = (label, glyph, fn) => tool(label, glyph, fn, 'act');
+  function smile(id) {
+    const b = tool('React', 'smile', (_here, e) => picker.toggle(id, e), 'act react');
+    // A press on it does not count as one outside of the emojis.
+    b.popoverTargetElement = picker.box;
+    b.ariaExpanded = 'false';
+    // The key that chose one of them may still be down.
+    b.onkeydown = (e) => {
+      if (e.repeat && e.key === 'Enter') e.preventDefault();
+    };
+    return b;
+  }
   // Who reacted is in the details.
   function reactions(m) {
     const b = button('', () => details(find(m.id) ?? m), 'reaction');
@@ -439,7 +450,7 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
       [
         'foot',
         [m.at, m.edited, m.deleted, m.trimmed, m.reactions, m.versions.length, m.reactionHistory?.length],
-        () => {
+        (old) => {
           const foot = row(
             m.reactions?.length > 0 && reactions(m),
             (m.versions.length > 0 || m.reactionHistory?.length > 0) &&
@@ -450,13 +461,8 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
           time.title = when(m.at);
           foot.append(time);
           if (remove) foot.append(action('Delete email', 'trash', () => remove(find(m.id) ?? m)));
-          if (picker && !m.deleted && !m.trimmed) {
-            const react = tool('React', 'smile', (_here, e) => picker.toggle(m.id, e), 'act react');
-            // A press on it does not count as one outside of the emojis.
-            react.popoverTargetElement = picker.box;
-            react.ariaExpanded = 'false';
-            foot.append(react);
-          }
+          // The same button as before, because the emojis that are open belong to it.
+          if (picker && !m.deleted && !m.trimmed) foot.append(old?.querySelector('.react') ?? smile(m.id));
           if (reply && !m.deleted) foot.append(action('Reply', 'reply', () => reply(find(m.id) ?? m)));
           foot.classList.add('bubble-foot');
           return foot;

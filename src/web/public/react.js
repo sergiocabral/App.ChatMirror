@@ -1,4 +1,4 @@
-import { attempt, button, call, calm, el, input, muted, pieces, tell } from './ui.js';
+import { attempt, button, call, el, input, muted, pieces, tell } from './ui.js';
 
 // Telegram leaves out the mark that asks for color, and an emoji of its own only has a number.
 export const face = (emoji) =>
@@ -25,6 +25,8 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   note.role = 'status';
   // What the conversation takes, the message in front and whether all of the emojis show.
   let taken, now, whole;
+  // Where they are, and since when.
+  let spot, since;
   const isOpen = () => box.matches(':popover-open');
   // Telegram Premium allows more than one.
   const own = () => (find(now.id)?.reactions ?? []).filter(isOwn).map((r) => face(r.emoji));
@@ -36,14 +38,22 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   const form = el('form', 'row', other, use);
   form.onsubmit = (e) => e.preventDefault();
 
-  function option(emoji, on) {
-    // The same one again takes it away.
-    const b = button(emoji, () => choose(on ? 'none' : emoji), 'emoji symbol');
+  // What stays when an own one leaves. Only one can be sent from here, so more than that leave together.
+  function without(emoji) {
+    const others = own().filter((one) => one !== emoji);
+    return others.length === 1 && others[0] !== 'Custom' ? others[0] : 'none';
+  }
+  function press(emoji) {
+    // It may have come just now under a finger, or a key, that was meant for something else.
+    if (performance.now() - since < 250) return;
+    return choose(own().includes(emoji) ? without(emoji) : emoji);
+  }
+  function option(emoji, title) {
+    const b = button(emoji, () => press(emoji), 'emoji symbol');
     b.classList.toggle('word', emoji === 'Custom');
-    b.ariaPressed = String(on);
-    if (on) b.title = 'Remove your reaction';
-    // One that comes while they are open may come under a finger.
-    return isOpen() ? calm(b) : b;
+    b.ariaPressed = String(!!title);
+    b.title = title;
+    return b;
   }
   function draw() {
     const mine = taken ? own() : [],
@@ -61,24 +71,29 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
       [
         'emojis',
         shown.length > 0 && [shown, mine],
-        (old) =>
-          pieces(
+        (old) => {
+          since = performance.now();
+          return pieces(
             old ?? el('div', 'emojis'),
             shown.map((emoji) => {
-              const on = mine.includes(emoji);
-              return [emoji, [on], () => option(emoji, on)];
+              const several = mine.length > 1 && without(emoji) === 'none';
+              const title = mine.includes(emoji) ? 'Remove your reaction' + (several ? 's' : '') : '';
+              return [emoji, [title], () => option(emoji, title)];
             }),
-          ),
+          );
+        },
       ],
-      ['more', !whole && emojis.length > 6 && 1, () => button('More', all, 'text-btn')],
+      [
+        'more',
+        !whole && emojis.some((emoji) => !shown.includes(emoji)) && 1,
+        () => button('More', all, 'text-btn'),
+      ],
       ['other', whole && any && 1, () => form],
     ]);
   }
   function all() {
     whole = true;
     draw();
-    // One of them may be under a finger that presses twice.
-    each().forEach(calm);
     place();
     start();
   }
@@ -110,18 +125,27 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   // Beside the button, wherever the message is by now.
   function place() {
     if (!isOpen()) return;
-    const spot = anchor(now.id)?.getBoundingClientRect(),
+    const b = anchor(now.id),
+      smile = b?.getBoundingClientRect(),
       view = within.getBoundingClientRect();
     // The keyboard of a phone may push away the message while the person types.
     const gone =
-      spot && document.activeElement !== other && (spot.bottom < view.top || spot.top > view.bottom);
-    if (!spot || gone) return box.hidePopover();
-    const { offsetWidth: width, offsetHeight: height } = box;
-    const below = spot.bottom + 6;
-    const top = below + height + 8 <= innerHeight ? below : spot.top - height - 6;
-    const left = Math.min(spot.left + (spot.width - width) / 2, innerWidth - width - 8);
+      smile && document.activeElement !== other && (smile.bottom < view.top || smile.top > view.bottom);
+    if (!smile || gone) return box.hidePopover();
+    const { offsetWidth: width, offsetHeight: height } = box,
+      bubble = b.closest('article').getBoundingClientRect();
+    // A new reaction pushes the button aside and makes the message taller, and the emojis stay.
+    now.x ??= smile.left + smile.width / 2;
+    now.tall ??= bubble.height;
+    // What the person writes with stays free. Above, the message can still be read, unless it is a long one.
+    const below = smile.bottom + 6,
+      above = bubble.bottom - now.tall - height - 6;
+    const top = below + height + 8 <= view.bottom ? below : above >= 8 ? above : smile.top - height - 6;
+    const left = Math.min(now.x - width / 2, innerWidth - width - 8);
     box.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + 'px';
     box.style.left = Math.max(8, left) + 'px';
+    if (spot !== box.style.cssText) since = performance.now();
+    spot = box.style.cssText;
   }
   // The browser would say of the button of every message that it is open.
   const expand = (on) => {
@@ -136,16 +160,16 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
       (anchor(now.id) ?? within).focus({ preventScroll: true });
   };
   async function load() {
-    const to = chat();
-    // Whoever closes them and comes back meanwhile asks twice.
-    const late = () => to !== chat() || taken;
+    const here = now,
+      to = chat();
     try {
       const answer = await call('chats.reactions', { account, chat: to });
-      if (late()) return;
+      // Whoever closes them and comes back meanwhile asks twice.
+      if (to !== chat() || taken) return;
       taken = answer;
     } catch (e) {
-      // Nobody waits for it anymore.
-      if (late() || !isOpen()) return;
+      // Nobody waits for this one anymore.
+      if (now !== here || taken || !isOpen()) return;
       box.hidePopover();
       throw e;
     }
@@ -195,6 +219,7 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
       // The keyboard goes back and forth between them and this button.
       box.showPopover({ source: anchor(id) });
       place();
+      since = performance.now();
       box.focus();
       if (taken) start();
       else void attempt(load);
@@ -204,7 +229,6 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
       if (!isOpen()) return;
       // What nobody confirmed is there after all, and another try would take it away again.
       if (now.tried && face(now.tried) === (own().join() || 'none')) return box.hidePopover();
-      expand(true);
       draw();
       place();
     },

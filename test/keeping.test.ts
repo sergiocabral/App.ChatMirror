@@ -370,7 +370,8 @@ test('the files that are here leave with a confirmation, and only from chats tha
 });
 
 test('files that wait for space come as soon as others leave, by release or by cleanup', async (t) => {
-  const { m, store, sessions, file, call, keep, serve, fetch, asked, states, tmp } = await fixture(t);
+  const { m, store, sessions, receive, file, call, keep, serve, fetch, asked, states, tmp } =
+    await fixture(t);
   const large = { media: { name: 'video.mp4', mime: 'video/mp4', size: 40000 } },
     old = { ...large, at: Date.now() - 3 * dayMs };
   const bring = async () =>
@@ -434,6 +435,18 @@ test('files that wait for space come as soon as others leave, by release or by c
   sessions.tick();
   await until(() => states().three === '');
   assert.deepEqual(asked, ['two', 'three']);
+
+  // Old words make room too.
+  await receive(club, 'words', { at: old.at });
+  await file(club, 'four', large);
+  await rests();
+  assert.equal(waits().four, true);
+  const [words] = await call<{ confirmation: string }[]>('cleanup.preview', {
+    olderThan: '2d',
+    part: 'text',
+  });
+  await call('cleanup.confirm', { confirmation: words!.confirmation });
+  assert.equal(waits().four, false);
 });
 
 test('a file that is asked for again stays, also while the earlier one still has to leave', async (t) => {

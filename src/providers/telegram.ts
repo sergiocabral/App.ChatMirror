@@ -529,8 +529,8 @@ export class Telegram implements Client {
         throw reason ? new Refused(reason) : e;
       }
     }
-    // With the ones of everybody else.
-    const [now] = await tg.getMessages(chat, id);
+    // With the ones of everybody else. The reaction is already there, even if nobody answers this.
+    const [now] = await tg.getMessages(chat, id).catch(() => []);
     if (now) this.snapshot(now.reactions ?? unmarked(id, chat));
   }
   async download(m: Message) {

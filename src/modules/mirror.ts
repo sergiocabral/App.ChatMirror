@@ -89,7 +89,7 @@ const title = (c: Chat) =>
 export class Mirror {
   store: Store;
   private warnings = new Map<string, string>();
-  // Called when the last deleted file has left the disk.
+  // Called when the last deleted file has left the disk, or a cleanup is over.
   freed = () => {};
   constructor(store: Store) {
     this.store = store;
@@ -465,6 +465,7 @@ export class Mirror {
       await turn();
     }
     this.flush(a, 0);
+    this.freed();
   }
   private writePages(a: Account, limit: number, cleanup: boolean) {
     const s = this.store,

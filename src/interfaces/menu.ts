@@ -71,7 +71,8 @@ export async function menu(api: Api) {
     closed = true;
   });
   const lines = rl[Symbol.asyncIterator]();
-  const eof = Symbol('EOF');
+  const eof = Symbol('EOF'),
+    back = Symbol('back');
   const ask = async (prompt: string, secret = false) => {
     // Editing redraws the line, and readline must know what comes before the answer.
     if (closed) process.stdout.write(prompt);
@@ -98,7 +99,11 @@ export async function menu(api: Api) {
     return n;
   };
   const call = (op: string, args: Record<string, unknown>) => api.call('owner', op, args);
-  const account = async () => store.account(await ask('Account alias: '));
+  const account = async () => {
+    const id = await ask('Account alias: ');
+    if (!id) throw back;
+    return store.account(id);
+  };
   async function pair(a: Account) {
     if (s.clients.get(a.id)?.ready) {
       console.log('Already connected.');
@@ -471,7 +476,7 @@ export async function menu(api: Api) {
       await fn();
     } catch (e) {
       if (e === eof) throw e;
-      console.log('Error: ' + safeError(e));
+      if (e !== back) console.log('Error: ' + safeError(e));
     }
   }
   try {

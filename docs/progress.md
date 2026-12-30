@@ -96,6 +96,6 @@
 - A reaction enters the archive after the provider accepts it, also when WhatsApp answers late. A refusal comes with its reason and changes nothing.
 - The terminal numbers the messages that it shows, twelve at a time, and reacts or replies to one by its number. Before, a reply needed the exact IDs.
 - On the page, the own reaction is marked, and the details of a message say **You** instead of `me`. Red hearts and others that Telegram writes without color have it back.
-- A partial state of Telegram, which is alike for everybody, no longer hides the own reaction. Reactions that were all taken away while ChatMirror was off leave here at the next import. The same emoji from two phones counts together, with or without the mark for its color.
+- A partial state of Telegram, which is alike for everybody, no longer hides the own reaction. Reactions that were all taken away while ChatMirror was off leave here at the next import, which reads the last day of each chat again. The same emoji from two phones counts together, with or without the mark for its color.
 - Files that wait for space come as soon as others are deleted here, in every account. Before, they waited up to an hour.
 - The archive has the same format, so an update can be undone. Tested with synthetic WhatsApp and Telegram servers, and in Chromium at desktop and phone sizes, including slow answers, refusals, dropped connections and keyboard use.
