@@ -522,7 +522,7 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   await dialog.getByText('Maya reacted 👍').waitFor();
   await dialog.getByText('You reacted 👍').waitFor();
   await click('Close');
-  // The own one comes first and leaves with another press.
+  // The own one is marked and leaves with another press.
   await button(last).click();
   assert.deepEqual(await names(), ['👍', '❤️', '😂', '😮', '😢', '🙏']);
   assert.equal(await box.locator('[aria-pressed=true]').textContent(), '😂');
@@ -540,7 +540,7 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   await box.getByRole('button', { name: 'React', exact: true }).click();
   await chips(last).filter({ hasText: '🫡 1' }).waitFor();
   await button(last).click();
-  assert.deepEqual(await names(), ['🫡', '👍', '❤️', '😂', '😮', '😢']);
+  assert.deepEqual(await names(), ['👍', '❤️', '😂', '😮', '😢', '🫡']);
   await emoji('🫡').click();
   await chips(last).waitFor({ state: 'detached' });
   assert.equal(await box.isVisible(), false);
@@ -666,7 +666,7 @@ test('the emojis are the ones that the chat takes, and fit on a phone beside the
   await chips(last).nth(1).waitFor();
   assert.deepEqual(await chips(last).allTextContents(), ['Custom 2', '❤️ 1,300']);
   await button(last).tap();
-  assert.deepEqual(await box.locator('[aria-pressed=true]').allTextContents(), ['Custom', '❤️']);
+  assert.deepEqual(await box.locator('[aria-pressed=true]').allTextContents(), ['❤️', 'Custom']);
   assert.ok(await emoji('Custom').evaluate((b) => b.scrollWidth <= b.clientWidth));
   await emoji('More').tap();
   await inside();
@@ -686,6 +686,17 @@ test('a slow or refused reaction never touches what the person does next', async
   await button(last).click();
   await emoji('❤️').focus();
   const place = (await box.boundingBox())!;
+  const sent: string[] = [];
+  page.on('request', (r) => {
+    const { op, args } = r.postDataJSON() ?? {};
+    if (op === 'messages.react') sent.push(args.message + ' ' + args.emoji);
+  });
+  // A finger comes down on it at the very moment that it changes, which chooses nothing.
+  await box.evaluate((box) => {
+    const press = () => box.querySelector<HTMLElement>('[aria-pressed=true]')?.click();
+    const changes = new MutationObserver(() => (changes.disconnect(), press()));
+    changes.observe(box, { childList: true, subtree: true });
+  });
   await hooks.studio!.receive(incoming('new', 'Bring the blue ones too'));
   const now = Date.now();
   const mine = { type: 'actor', actor: { id: 'me', at: now }, emoji: '😮', observedAt: now } as const;
@@ -697,13 +708,9 @@ test('a slow or refused reaction never touches what the person does next', async
   assert.equal(await page.getByRole('button', { name: 'React', expanded: true }).count(), 1);
   assert.equal(await emoji('😮').getAttribute('aria-pressed'), 'true');
   assert.ok(await emoji('❤️').evaluate((b) => b === document.activeElement));
+  assert.deepEqual(sent, []);
   // While one is on its way, no other leaves for the same message.
   const arrive = await hold(page, 'messages.react');
-  const sent: string[] = [];
-  page.on('request', (r) => {
-    const { op, args } = r.postDataJSON() ?? {};
-    if (op === 'messages.react') sent.push(args.message + ' ' + args.emoji);
-  });
   await emoji('❤️').click();
   await emoji('🙏').dispatchEvent('click');
   assert.equal(await box.getAttribute('aria-busy'), 'true');
@@ -788,6 +795,21 @@ test('a slow or refused reaction never touches what the person does next', async
   await list();
   await emoji('👍').waitFor();
   assert.equal(await focused(), 'Reply');
+  // Asked twice, because the person closed them meanwhile. The second answer changes nothing anymore.
+  await contact('Alex Kim').click();
+  const slow = await hold(page, 'chats.reactions');
+  await button('Archive needle').focus();
+  await page.keyboard.press('Enter');
+  await box.getByText('Loading…').waitFor();
+  assert.equal(await box.locator('.emoji').count(), 0);
+  await page.keyboard.press('Escape');
+  await box.waitFor({ state: 'hidden' });
+  await page.keyboard.press('Enter');
+  await emoji('😂').waitFor();
+  await page.keyboard.press('ArrowRight');
+  assert.equal(await focused(), '❤️');
+  await slow();
+  assert.equal(await focused(), '❤️');
   assert.deepEqual(errors, []);
 });
 

@@ -42,16 +42,16 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
     b.classList.toggle('word', emoji === 'Custom');
     b.ariaPressed = String(on);
     if (on) b.title = 'Remove your reaction';
-    return b;
+    // One that comes while they are open may come under a finger.
+    return isOpen() ? calm(b) : b;
   }
   function draw() {
-    const mine = own(),
+    const mine = taken ? own() : [],
       { emojis = [], any } = taken ?? {},
-      most = whole ? emojis : emojis.slice(0, 6);
-    // The own ones are always there.
-    const shown = mine.every((emoji) => most.includes(emoji))
-      ? most
-      : [...new Set([...mine, ...emojis])].slice(0, whole ? undefined : 6);
+      most = emojis.slice(0, whole ? undefined : 6);
+    // The own ones are always there, and the others stay in their places.
+    const more = mine.filter((emoji) => !most.includes(emoji));
+    const shown = [...(whole ? most : most.slice(0, 6 - more.length)), ...more];
     const text = !taken ? 'Loading…' : !shown.length && 'This chat takes no reactions from here.';
     if (text) tell(note, text);
     box.ariaBusy = String(!!now.busy);
@@ -137,13 +137,15 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   };
   async function load() {
     const to = chat();
+    // Whoever closes them and comes back meanwhile asks twice.
+    const late = () => to !== chat() || taken;
     try {
       const answer = await call('chats.reactions', { account, chat: to });
-      if (to !== chat()) return;
+      if (late()) return;
       taken = answer;
     } catch (e) {
       // Nobody waits for it anymore.
-      if (to !== chat() || !isOpen()) return;
+      if (late() || !isOpen()) return;
       box.hidePopover();
       throw e;
     }
