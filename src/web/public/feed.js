@@ -302,13 +302,14 @@ function details(m) {
 
 // The messages of one conversation. The window moves to both sides, and an update only touches what changed.
 const size = 200;
-export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd, moved }) {
+export function messageFeed({ account, label, receiveOnly, reply, remove, queue, atEnd, moved }) {
   const feed = el('div', 'feed'),
     pill = button('', latest, 'pill');
   const picker = receiveOnly
     ? undefined
     : reactionPicker({
         account,
+        label,
         chat: () => chat,
         find: (id) => find(id),
         anchor: (id) => [...feed.children].find((n) => n.dataset.id === id)?.querySelector('.react'),
@@ -453,6 +454,7 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
             const react = tool('React', 'smile', (_here, e) => picker.toggle(m.id, e), 'act react');
             // A press on it does not count as one outside of the emojis.
             react.popoverTargetElement = picker.box;
+            react.ariaExpanded = 'false';
             foot.append(react);
           }
           if (reply && !m.deleted) foot.append(action('Reply', 'reply', () => reply(find(m.id) ?? m)));
@@ -493,16 +495,18 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
     }
     more('newer', 'Load newer messages', newer, () => extend('newer'));
     list.push(['queue', 1, () => queue]);
-    // Keep the same message in the same place.
-    const top = feed.getBoundingClientRect().top;
-    const anchor = [...feed.children].find(
-      (n) => n.dataset.id && n.getBoundingClientRect().bottom > top && find(n.dataset.id),
-    );
-    const before = anchor?.getBoundingClientRect().top;
+    // Keep the same message in the same place, and above all the one that a person chooses an emoji for.
+    const { top } = feed.getBoundingClientRect(),
+      chosen = picker?.message,
+      edge = chosen ? 'bottom' : 'top';
+    const seen = (n) => (chosen ? n.dataset.id === chosen : n.getBoundingClientRect().bottom > top);
+    const anchor = [...feed.children].find((n) => n.dataset.id && seen(n) && find(n.dataset.id));
+    const before = anchor?.getBoundingClientRect()[edge];
     queue.hidden = newer;
     pieces(feed, list);
-    if (end) toEnd();
-    else if (anchor) feed.scrollTop += anchor.getBoundingClientRect().top - before;
+    if (end && !chosen) toEnd();
+    else if (anchor) feed.scrollTop += anchor.getBoundingClientRect()[edge] - before;
+    if (chosen) end = nearEnd();
     reached();
     picker?.update();
   }
@@ -620,7 +624,8 @@ export function messageFeed({ account, receiveOnly, reply, remove, queue, atEnd,
         if (!result.rows) return draw();
         const known = new Set(rows.map((m) => m.id)),
           last = rows[0].at;
-        if (!end) fresh += result.rows.filter((m) => !m.mine && m.at >= last && !known.has(m.id)).length;
+        if (!end || picker?.message)
+          fresh += result.rows.filter((m) => !m.mine && m.at >= last && !known.has(m.id)).length;
         // A long window comes without its beginning, which stays as it is.
         const joint = result.cut ? rows.findIndex((m) => m.id === result.rows.at(-1).id) : -1;
         // So many arrived that they do not reach the ones that the person is reading.

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { dayMs, LoginRequired } from '../src/core/model.ts';
+import { dayMs, LoginRequired, wait } from '../src/core/model.ts';
 import { Api } from '../src/interfaces/api.ts';
 import { uploadFile } from '../src/interfaces/cli.ts';
 import type { Telegram } from '../src/providers/telegram.ts';
@@ -310,7 +310,8 @@ const team = () => ({
   id: 500,
   name: 'Team',
   group: 'chat' as const,
-  takes: ['🔥', '👍'],
+  // The last ones are only for Premium, or gone.
+  takes: ['🔥', '👍', '😎', '👻'],
   messages: [{ id: 50, at: now - dayMs, text: 'Release tonight', others: ['👍', '🔥'] }],
 });
 const news = () => ({
@@ -331,7 +332,7 @@ test('each chat tells which reactions it takes, and what everyone thinks is kept
   const taken = (chat: string) => api.call('owner', 'chats.reactions', { account: 'demo', chat });
   const react = (chat: string, message: string, emoji: string) =>
     api.call('owner', 'messages.react', { account: 'demo', chat, message, emoji });
-  const now = (id: string) => {
+  const here = (id: string) => {
     const { data } = store.one<{ data: string }>('SELECT data FROM messages WHERE id=?', id)!;
     return JSON.parse(data).reactions?.map((r: any) => [r.emoji, r.count, r.actors.map((a: any) => a.id)]);
   };
@@ -344,25 +345,28 @@ test('each chat tells which reactions it takes, and what everyone thinks is kept
     ...['❤', '👍', '👎', '🔥', '😁', '🤣', '🕊', '❤‍🔥'],
   ]);
   // They are tags in the own chat.
-  assert.deepEqual(await sessions.client(account()).reactions!({ id: String(me), name: 'Rae' }), []);
+  const own = { id: String(me), name: 'Rae' };
+  assert.deepEqual(await sessions.client(account()).reactions!(own), []);
+  const note = { chat: own, id: '1', at: now, from: 'Rae', mine: true, text: 'A note' };
+  await assert.rejects(sessions.client(account()).react!(note, '👍'), /takes no reactions from here/);
   assert.equal(server.calls.filter((c) => c === 'messages.getAvailableReactions').length, 1);
 
   const start = server.calls.length;
   await react('77', '1', '❤️');
-  assert.deepEqual(now('1'), [['❤', 1, ['me']]]);
+  assert.deepEqual(here('1'), [['❤', 1, ['me']]]);
   const others = [
     ['👍', 1, []],
     ['🔥', 1, []],
   ];
-  assert.deepEqual(now('50'), others);
+  assert.deepEqual(here('50'), others);
   await react('-500', '50', '👍');
-  assert.deepEqual(now('50'), [['👍', 2, ['me']], others[1]]);
+  assert.deepEqual(here('50'), [['👍', 2, ['me']], others[1]]);
   // It was already there.
   await react('-500', '50', '👍');
   await react('-500', '50', '🔥');
-  assert.deepEqual(now('50'), [others[0], ['🔥', 2, ['me']]]);
+  assert.deepEqual(here('50'), [others[0], ['🔥', 2, ['me']]]);
   await react('-500', '50', 'none');
-  assert.deepEqual(now('50'), others);
+  assert.deepEqual(here('50'), others);
   await assert.rejects(react('-500', '50', '❤️'), /This chat does not take this reaction/);
   // Telegram has no such reaction at all.
   await assert.rejects(react('77', '1', '😂'), /This chat does not take this reaction/);
@@ -376,9 +380,9 @@ test('each chat tells which reactions it takes, and what everyone thinks is kept
   // An answer without the new state.
   server.brief = true;
   await react('77', '1', '👍');
-  assert.deepEqual(now('1'), [['👍', 1, ['me']]]);
+  assert.deepEqual(here('1'), [['👍', 1, ['me']]]);
   await react('77', '1', 'none');
-  assert.deepEqual(now('1'), []);
+  assert.deepEqual(here('1'), []);
   // What came with the answers counts, so nothing is missing when the next message arrives.
   server.push(server.people[0], 3, 'After all');
   await until(() => saved().includes('After all'));
@@ -388,9 +392,70 @@ test('each chat tells which reactions it takes, and what everyone thinks is kept
   );
   server.people[0].messages = [];
   await assert.rejects(react('77', '1', '👍'), /Telegram no longer has this message/);
+  // Another login may not know a chat that the person left.
+  const gone = { id: '-1000000000700', name: 'Neighbors', kind: 'supergroup' };
+  sessions.m.ingest(account(), { ...note, chat: gone, id: '70' });
+  await assert.rejects(react(gone.id, '70', '👍'), /This Telegram login does not know this chat/);
+  await assert.rejects(taken(gone.id), /This Telegram login does not know this chat/);
   server.fail = (method) => ({ code: 403, text: 'CHAT_' + method });
   await assert.rejects(react('-500', '50', '👍'), /Telegram does not let you react in this chat/);
   await assert.rejects(taken('-500'), /Telegram does not let you react in this chat/);
+});
+
+test('the last reaction chosen stays, and what others do never hides or brings back the own one', async (t) => {
+  const { server, sessions, account, store, saved, status } = await telegram(t);
+  const room = { ...team(), id: 1000000900, group: 'channel' as const, takes: undefined };
+  const item: { id: number; at: number; text: string; others?: string[]; mine?: string } = {
+    ...room.messages[0],
+    at: now - 3600000,
+  };
+  server.people = [{ ...room, messages: [item] }];
+  await sessions.connect(account());
+  await until(() => saved().length === 1 && !status().syncing);
+  const api = new Api(sessions);
+  const { chat } = store.one<{ chat: string }>('SELECT chat FROM messages')!;
+  const react = (emoji: string) =>
+    api.call('owner', 'messages.react', { account: 'demo', chat, message: '50', emoji });
+  const own = () => {
+    const { data } = store.one<{ data: string }>('SELECT data FROM messages')!;
+    const mine = JSON.parse(data).reactions.filter((r: any) => r.actors.some((a: any) => a.id === 'me'));
+    return mine.map((r: any) => r.emoji + r.count);
+  };
+  await react('👍');
+  server.opine(server.people[0], item, '👍');
+  await until(() => own()[0] !== '👍2');
+  assert.deepEqual(own(), ['👍3']);
+  // The second one only leaves after the answer to the first.
+  server.hold = 'messages.sendReaction';
+  const both = Promise.all([react('❤️'), react('none')]);
+  await until(() => server.held.length === 1);
+  await wait(100);
+  assert.deepEqual(server.reacted.at(-1), [50, '❤']);
+  server.hold = undefined;
+  server.held.pop()!();
+  await both;
+  assert.deepEqual([server.reacted.at(-1), own()], [[50, undefined], []]);
+  // A page of the history that was asked for before tells an older state.
+  delete item.others;
+  await react('👍');
+  const again = async (hold?: string) => {
+    server.hold = hold;
+    await sessions.stop(account(), false);
+    await sessions.connect(account());
+  };
+  await again('messages.getHistory');
+  await until(() => server.held.length === 1);
+  server.brief = true;
+  await react('none');
+  server.hold = undefined;
+  server.held.pop()!();
+  await until(() => !status().syncing);
+  assert.deepEqual(own(), []);
+  // Everything that left while nobody was connected leaves here too.
+  await react('🔥');
+  delete item.mine;
+  await again();
+  await until(() => !status().syncing && !own().length);
 });
 
 test('a reaction that Telegram does not confirm may be tried again', async (t) => {
@@ -401,9 +466,9 @@ test('a reaction that Telegram does not confirm may be tried again', async (t) =
   const api = new Api(sessions);
   const react = () =>
     api.call('owner', 'messages.react', { account: 'demo', chat: '-500', message: '50', emoji: '👍' });
-  server.mute = true;
+  server.hold = 'messages.sendReaction';
   await assert.rejects(react(), /Nobody confirmed this reaction. Try again/);
-  server.mute = false;
+  server.hold = undefined;
   assert.deepEqual(await react(), { chat: '-500', message: '50', emoji: '👍' });
   await server.away();
   await until(() => status().status !== 'connected');

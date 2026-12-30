@@ -252,7 +252,7 @@ export async function menu(api: Api) {
   async function react(a: Account, row: RecordData) {
     const at = { account: a.id, chat: row.chat.id };
     const { emojis } = (await call('chats.reactions', at)) as { emojis: string[] };
-    if (!emojis.length) return console.log('This chat takes no reactions.');
+    if (!emojis.length) return console.log('This chat takes no reactions from here.');
     const own = row.reactions?.some((r) => r.actors.some((actor) => actor.id === 'me'));
     for (let shown = emojis.slice(0, 6); ; shown = emojis) {
       const more = shown.length < emojis.length;
@@ -315,10 +315,11 @@ export async function menu(api: Api) {
       );
     if (mode === 'f') {
       const text = await ask('Search: ');
-      return browse(a, { text }, 'Search · ' + text);
+      return text && browse(a, { text }, 'Search · ' + text);
     }
     if (!(email ? ['v'] : ['v', 's', 'r']).includes(mode)) return;
     const chat = await ask('Chat ID' + (mode === 's' ? ' (Enter for a new recipient)' : '') + ': ');
+    if (!chat && mode !== 's') return;
     if (mode === 'v') return browse(a, { chat }, chat);
     if (mode === 'r') {
       const message = await ask('Reply to message ID: ');
@@ -326,6 +327,7 @@ export async function menu(api: Api) {
     }
     if (chat) return write(a, { chat });
     const target = recipient(await ask('New recipient (+number or @username): '));
+    if (!target) return;
     check(/^(\+[1-9]\d{6,14}|@\w{4,32})$/.test(target), 'Enter +country and number, or @username.');
     await write(a, { target });
   }

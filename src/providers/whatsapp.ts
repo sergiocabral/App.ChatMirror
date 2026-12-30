@@ -248,6 +248,12 @@ const refusal = (code?: string | null, what = 'message') =>
     ? `WhatsApp refused this ${what}. This account may be limited from starting new conversations.`
     : `WhatsApp refused this ${what}${/^\d{3}$/.test(code ?? '') ? ' (' + code + ')' : ''}.`;
 
+// Whoever left a group, or was removed from it, is told nothing about it.
+const outside = (error: any) =>
+  [401, 403, 404].includes(error?.data)
+    ? new Refused('WhatsApp does not let you write in this group.')
+    : undefined;
+
 // What a linked device has to remember by itself: how long messages last in a chat and since when, both in
 // seconds, and each part of the past that the phone announced and is not in the queue yet. An empty one is gone.
 type Notes = { timers: Record<string, [last: number, since: number]>; parts: Record<string, string> };
@@ -686,9 +692,9 @@ export class WhatsApp implements Client {
     socket.ws.once('TAG:' + messageId, resolve);
     const raw = await socket.sendMessage(chat, content, { ...options, messageId }).catch((error) => {
       // A closed connection does not take the message at all.
-      throw error?.output?.statusCode === DisconnectReason.connectionClosed
-        ? new Refused('No connection to WhatsApp. Nothing was sent.')
-        : error;
+      if (error?.output?.statusCode === DisconnectReason.connectionClosed)
+        throw new Refused('No connection to WhatsApp. Nothing was sent.');
+      throw (chat.endsWith('@g.us') && outside(error)) || error;
     });
     check(raw, 'Missing WhatsApp acknowledgement.');
     const refused = ({ attrs }: BinaryNode) =>
@@ -715,12 +721,7 @@ export class WhatsApp implements Client {
       ? { key: key(o.reply), message: { conversation: o.reply.text || o.reply.media?.name || '' } }
       : undefined;
     const ephemeralExpiration = await this.timer(o.chat.id).catch((error) => {
-      const outside = [401, 403, 404].includes(error?.data);
-      throw new Refused(
-        outside
-          ? 'WhatsApp does not let you write in this group.'
-          : 'WhatsApp did not answer. Nothing was sent.',
-      );
+      throw outside(error) ?? new Refused('WhatsApp did not answer. Nothing was sent.');
     });
     // The message itself only leaves after its file.
     const upload: WAMediaUploadFunction = (...file) =>

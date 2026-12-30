@@ -526,7 +526,12 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   await button(last).click();
   assert.deepEqual(await names(), ['👍', '❤️', '😂', '😮', '😢', '🙏']);
   assert.equal(await box.locator('[aria-pressed=true]').textContent(), '😂');
+  assert.equal(await page.getByRole('button', { name: 'React', expanded: true }).count(), 1);
   await emoji('More').click();
+  // The second press of two chooses nothing.
+  await emoji('😮').dispatchEvent('click');
+  await page.waitForTimeout(100);
+  assert.deepEqual(await chips(last).allTextContents(), ['😂 1']);
   assert.equal(await box.locator('.emoji').count(), 64);
   await box.getByLabel('Another emoji').fill('ok');
   await box.getByLabel('Another emoji').press('Enter');
@@ -540,9 +545,17 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   await chips(last).waitFor({ state: 'detached' });
   assert.equal(await box.isVisible(), false);
   // The keyboard opens it, goes from one to another and comes back to the same message.
+  await box.locator('[aria-disabled=true]').first().waitFor({ state: 'detached' });
   await button(last).focus();
-  await page.keyboard.press('Enter');
+  await page.keyboard.down('Enter');
   await emoji('👍').waitFor();
+  // The key is still down, which chooses nothing.
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  assert.equal(await focused(), '👍');
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await focused(), 'React');
+  await page.keyboard.press('Tab');
   assert.equal(await focused(), '👍');
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowDown');
@@ -576,13 +589,16 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   await emoji('🙏').click();
   await chips('Here’s the preview').filter({ hasText: '🙏 1' }).waitFor();
   // Nothing to react to in a deleted message, and some chats take no reactions.
+  await button(last).focus();
+  await page.keyboard.press('Enter');
   hooks.studio!.deleted('room-3', ['m54']);
   await round(page);
   await bubbles.filter({ hasText: 'Deleted by the sender' }).waitFor();
   assert.equal(await button(last).count(), 0);
+  assert.equal(await page.evaluate(() => document.activeElement?.className), 'feed');
   await contact('Sam Rivera').click();
   await button('Archive needle').click();
-  await box.getByText('This chat takes no reactions.').waitFor();
+  await box.getByRole('status').getByText('This chat takes no reactions from here.').waitFor();
   assert.deepEqual(errors, []);
 });
 
@@ -630,35 +646,55 @@ test('the emojis are the ones that the chat takes, and fit on a phone beside the
   await page.goBack();
   await page.getByRole('button', { name: 'Accounts', exact: true }).tap();
   await chats('weekend', 'Maya Chen');
+  // Beside an own message there is as much room.
+  await button('Could you bring').tap();
+  await emoji('👍').waitFor();
+  const lines = await box
+    .locator('.emoji')
+    .evaluateAll((all) => all.map((b) => (b as HTMLElement).offsetTop));
+  assert.equal(new Set(lines).size, 1);
+  // Someone with Telegram Premium may have two on one message.
+  const mine = [{ id: 'me' }];
   hooks.weekend!.react('room-3', 'm54', {
     ...{ type: 'snapshot', observedAt: Date.now() },
     reactions: [
-      { emoji: 'custom:12345', count: 2, actors: [] },
-      { emoji: '❤', count: 1300, actors: [] },
+      { emoji: 'custom:12345', count: 2, actors: mine },
+      { emoji: '❤', count: 1300, actors: mine },
     ],
   });
   await round(page);
   await chips(last).nth(1).waitFor();
   assert.deepEqual(await chips(last).allTextContents(), ['Custom 2', '❤️ 1,300']);
   await button(last).tap();
+  assert.deepEqual(await box.locator('[aria-pressed=true]').allTextContents(), ['Custom', '❤️']);
+  assert.ok(await emoji('Custom').evaluate((b) => b.scrollWidth <= b.clientWidth));
   await emoji('More').tap();
+  await inside();
+  // It also stays there while the person types and the message goes away.
+  await box.getByLabel('Another emoji').focus();
+  await feed.evaluate((n) => n.scrollBy(0, -900));
+  await page.waitForTimeout(100);
   await inside();
   assert.deepEqual(errors, []);
 });
 
 test('a slow or refused reaction never touches what the person does next', async (t) => {
   const { page, errors, chats, contact, toast, hooks, box: words } = await open(t);
-  const { box, emoji, button, chips } = reactions(page);
+  const { box, emoji, button, chips, focused } = reactions(page);
   await chats('studio', 'Maya Chen');
-  // What arrives meanwhile leaves the emojis open, and the same one pressed.
+  // What arrives meanwhile leaves the emojis open where they are, and the same one pressed.
   await button(last).click();
   await emoji('❤️').focus();
+  const place = (await box.boundingBox())!;
   await hooks.studio!.receive(incoming('new', 'Bring the blue ones too'));
   const now = Date.now();
   const mine = { type: 'actor', actor: { id: 'me', at: now }, emoji: '😮', observedAt: now } as const;
   hooks.studio!.react('room-3', 'm54', mine);
   await round(page);
   await page.locator('.feed').getByText('Bring the blue ones too').waitFor();
+  assert.ok(Math.abs((await box.boundingBox())!.y - place.y) < 3);
+  assert.ok(await page.getByRole('button', { name: '1 new message ↓' }).isVisible());
+  assert.equal(await page.getByRole('button', { name: 'React', expanded: true }).count(), 1);
   assert.equal(await emoji('😮').getAttribute('aria-pressed'), 'true');
   assert.ok(await emoji('❤️').evaluate((b) => b === document.activeElement));
   // While one is on its way, no other leaves for the same message.
@@ -672,8 +708,9 @@ test('a slow or refused reaction never touches what the person does next', async
   await emoji('🙏').dispatchEvent('click');
   assert.equal(await box.getAttribute('aria-busy'), 'true');
   assert.deepEqual(sent, ['m54 ❤️']);
-  // The person closes it, and writes to someone else.
+  // The person closes it, and writes to someone else. The button was made again meanwhile.
   await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement?.ariaLabel === 'React');
   await contact('Alex Kim').click();
   await button('Archive needle').click();
   await arrive();
@@ -690,8 +727,43 @@ test('a slow or refused reaction never touches what the person does next', async
   assert.ok(await box.isVisible());
   assert.equal(await box.getAttribute('aria-busy'), 'false');
   assert.deepEqual(await chips(last).allTextContents(), ['❤️ 1']);
-  await emoji('🔥').click();
-  await chips(last).filter({ hasText: '🔥 1' }).waitFor();
+  // One that comes late says whose message it was.
+  const refuse = await hold(page, 'messages.react');
+  await emoji('💩').click();
+  await contact('Alex Kim').click();
+  await refuse();
+  await toast.getByText('Not reacted to Maya Chen. This chat does not take this reaction.').waitFor();
+  await contact('Maya Chen').click();
+  // What was accepted is no failure, although the messages do not come.
+  await toast.getByRole('button').click();
+  await button(last).click();
+  await lose(page, 'messages.page');
+  await emoji('🙏').click();
+  await box.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(100);
+  assert.ok(await toast.isHidden());
+  await round(page);
+  await chips(last).filter({ hasText: '🙏 1' }).waitFor();
+  // What nobody confirmed came after all, and the same press again would take it away.
+  let once = true;
+  const error = 'Nobody confirmed this reaction. Try again.';
+  await intercept(page, 'messages.react', async (route) => {
+    if (!once) return route.fallback();
+    once = false;
+    await route.fulfill({ status: 400, json: { error } });
+  });
+  await button(last).click();
+  await emoji('👍').click();
+  await toast.getByText(error).waitFor();
+  assert.ok(await box.isVisible());
+  const later = Date.now();
+  hooks.studio!.react('room-3', 'm54', {
+    ...mine,
+    ...{ actor: { id: 'me', at: later }, emoji: '👍', observedAt: later },
+  });
+  await round(page);
+  await box.waitFor({ state: 'hidden' });
+  assert.deepEqual(await chips(last).allTextContents(), ['👍 1']);
   // A press outside only closes it.
   await button(last).click();
   await words.click();
@@ -705,6 +777,17 @@ test('a slow or refused reaction never touches what the person does next', async
   await button('Archive needle').click();
   await emoji('👍').click();
   await chips('Archive needle').filter({ hasText: '👍 1' }).waitFor();
+  // A slow list leaves the keyboard where the person took it.
+  await contact('Project team').click();
+  const list = await hold(page, 'chats.reactions');
+  await button('Archive needle').focus();
+  await page.keyboard.press('Enter');
+  await box.getByText('Loading…').waitFor();
+  await page.keyboard.press('Tab');
+  assert.equal(await focused(), 'Reply');
+  await list();
+  await emoji('👍').waitFor();
+  assert.equal(await focused(), 'Reply');
   assert.deepEqual(errors, []);
 });
 

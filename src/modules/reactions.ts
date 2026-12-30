@@ -20,6 +20,7 @@ export function asEmoji(text: string) {
   return [typed, colored].find((emoji) => /^\p{RGI_Emoji}$/v.test(emoji));
 }
 
+const own = ({ id }: Reactor) => id === 'me';
 type Single = Extract<ReactionChange, { type: 'actor' }>;
 const time = (event: Single) => event.actor.at ?? event.observedAt;
 const server = ({ id }: Reactor) => id.split('@')[1];
@@ -35,10 +36,10 @@ function current(events: ReactionChange[]) {
   }
   const groups = new Map<string, Reaction>();
   for (const { actor, emoji } of active.values()) {
-    const group: Reaction = groups.get(emoji) ?? { emoji, count: 0, actors: [] };
+    const group: Reaction = groups.get(plain(emoji)) ?? { emoji, count: 0, actors: [] };
     group.count++;
     group.actors.push(actor);
-    groups.set(group.emoji, group);
+    groups.set(plain(emoji), group);
   }
   return [...groups.values()];
 }
@@ -48,6 +49,12 @@ function current(events: ReactionChange[]) {
 export function applyReaction(m: RecordData, change: ReactionChange) {
   const history = m.reactionHistory ?? [];
   if (change.type === 'snapshot') {
+    // A partial one is alike for everybody, so it never tells which reaction is the own one.
+    if (change.partial)
+      for (const { emoji, count, actors } of change.reactions) {
+        const mine = m.reactions?.find((r) => r.emoji === emoji)?.actors.find(own);
+        if (mine && actors.length < count && !actors.some(own)) actors.push(mine);
+      }
     const last = history.at(-1);
     if (last && last.observedAt > change.observedAt) return false;
     if (!last && !change.reactions.length) return false;

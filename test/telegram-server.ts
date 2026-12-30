@@ -147,10 +147,12 @@ export class TelegramServer {
   fail: (method: string, peer?: number) => Failure | undefined = () => undefined;
   // Messages that Telegram deletes by itself after this time.
   ttl?: number;
-  // Each reaction that arrived, by message. An answer may leave out the new state, or never come.
+  // Each reaction that arrived, by message. An answer may leave out the new state.
   reacted: [message: number, emoji?: string][] = [];
   brief = false;
-  mute = false;
+  // The answers of this method wait here, maybe for ever.
+  hold?: string;
+  held: (() => void)[] = [];
   options() {
     const { port } = this.listener.address() as AddressInfo;
     const dc = { id: 2, ipAddress: '127.0.0.1', port };
@@ -218,12 +220,14 @@ export class TelegramServer {
       name = names.get(r.uint())!;
     }
     const answer = this.answer(name, r);
-    if (this.mute && name === 'messages.sendReaction') return;
     const result =
       'code' in answer
         ? encode({ _: 'mt_rpc_error', errorCode: answer.code, errorMessage: answer.text })
         : answer;
-    this.send(conn, Buffer.concat([u32(0xf35c6d01), Buffer.from(id.toBytesLE()), result]));
+    const reply = () =>
+      this.send(conn, Buffer.concat([u32(0xf35c6d01), Buffer.from(id.toBytesLE()), result]));
+    if (name === this.hold) this.held.push(reply);
+    else reply();
   }
   private peer(r: TlBinaryReader) {
     const type = names.get(r.uint());
@@ -408,6 +412,9 @@ export class TelegramServer {
         const sent = { _: 'updateShortSentMessage', out: true, id, pts, ptsCount: 1, date: seconds() };
         return encode({ ...sent, ttlPeriod: this.ttl });
       }
+      // The library asks this way about a channel that it never saw.
+      case 'channels.getChannels':
+        return { code: 400, text: 'CHANNEL_INVALID' };
       default:
         return { code: 400, text: 'NOT_SIMULATED' };
     }
@@ -416,6 +423,16 @@ export class TelegramServer {
   change(person: Person, item: Item) {
     const message = record(person, item);
     this.announce(person, { _: 'updateEditMessage', pts: ++this.pts, ptsCount: 1, message });
+  }
+  // Somebody else reacts. In a group, everybody is told the same, so nothing there says what is the own one.
+  opine(person: Person, item: Item, emoji: string) {
+    (item.others ??= []).push(emoji);
+    const { results } = opinions(item);
+    const alike = results.map((r) => ({ ...r, chosenOrder: undefined }));
+    this.announce(person, {
+      ...{ _: 'updateMessageReactions', peer: peerOf(person), msgId: item.id },
+      reactions: { _: 'messageReactions', min: true, results: alike },
+    });
   }
   // A person writes to this account.
   push(person: Person, id: number, text: string) {

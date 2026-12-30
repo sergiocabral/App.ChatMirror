@@ -116,7 +116,7 @@ export type Hooks = {
   covered: (chat: string, since: number, until?: number) => void;
   // False for a chat of which the person keeps nothing, so there is no need to read it.
   wanted: (chat: string) => boolean;
-  get: (chat: string, id: string) => Message | undefined;
+  get: (chat: string, id: string) => RecordData | undefined;
   // Email only. Compare the archive with every ID in the inbox and return the complete ones.
   inbox: (ids: Set<string>) => Set<string>;
   // Email only. Whether a local cleanup covers everything in an email, so there is no need to read it.

@@ -135,7 +135,7 @@ add(
   'messages.react',
   'send',
   'React to a message with one emoji, in the place of the own reaction that was there. The word none removes it. Safe to repeat. Obtain human authorization first.',
-  { account, chat, message, emoji: str.describe('One emoji, or none') },
+  { account, chat, message, emoji: str.describe('One emoji, or the word none to remove yours') },
 );
 add(
   'messages.delete',
@@ -430,10 +430,7 @@ export class Api {
         return { account: a.id, requested: s.refetch(a, v.chat, v.message, v.limit) };
       case 'attachments.release':
         check(!chats || !v.kind, 'Choose some chats or one type of chat.');
-        return release(s.m, this.previews, owner, a, { chats, kind: v.kind }, v.confirmation).then((done) => {
-          if (done.deleted) s.roomier();
-          return done;
-        });
+        return release(s.m, this.previews, owner, a, { chats, kind: v.kind }, v.confirmation);
       case 'sync.pause':
         await s.pause(a);
         break;
@@ -444,10 +441,7 @@ export class Api {
         await s.resume(a, v.days);
         break;
       case 'cleanup.confirm':
-        return this.cleanup.confirm(owner, a, v.confirmation, v.chat).then((done) => {
-          s.roomier();
-          return done;
-        });
+        return this.cleanup.confirm(owner, a, v.confirmation, v.chat);
       default:
         throw new PublicError('Unknown operation.');
     }

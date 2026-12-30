@@ -79,6 +79,8 @@ export class Messenger {
   files: Transfers;
   // The provider has these, and the disk had no room for the note about them.
   private owed = new Map<string, Sent>();
+  // The last reaction on its way to each message.
+  private reacting = new Map<string, Promise<unknown>>();
   constructor(sessions: Sessions) {
     this.sessions = sessions;
     this.files = new Transfers(sessions.m);
@@ -283,12 +285,21 @@ export class Messenger {
   async react(a: Account, chat: string, message: string, typed: string) {
     check(a.provider !== 'email', 'Email accounts only receive.');
     const emoji = typed === 'none' ? null : asEmoji(typed);
-    check(emoji !== undefined, 'Use one emoji, or none to remove your reaction.');
+    check(emoji !== undefined, 'Use one emoji, or the word none to remove your reaction.');
     const m = this.sessions.m.message(a, chat, message);
     check(!m.deleted, 'Cannot react to a deleted message.');
     // Its reactions are not kept here anymore either.
     check(!m.trimmed, 'A cleanup removed the text of this message, so it takes no reactions from here.');
-    await this.sessions.client(a).react!(m, emoji).catch((error) => {
+    // One at a time, so that the last one that a person chose is also the last one to arrive.
+    const key = JSON.stringify([a.id, m.chat.id, m.id]);
+    const turn = Promise.resolve(this.reacting.get(key)).then(() => this.sessions.client(a).react!(m, emoji));
+    const over = turn
+      .catch(() => {})
+      .then(() => {
+        if (this.reacting.get(key) === over) this.reacting.delete(key);
+      });
+    this.reacting.set(key, over);
+    await turn.catch((error) => {
       // Unlike a message, a reaction may be sent again without a doubt.
       throw error instanceof PublicError && !(error instanceof Uncertain)
         ? error

@@ -1,4 +1,4 @@
-import { attempt, button, call, el, input, muted, pieces } from './ui.js';
+import { attempt, button, call, calm, el, input, muted, pieces, tell } from './ui.js';
 
 // Telegram leaves out the mark that asks for color, and an emoji of its own only has a number.
 export const face = (emoji) =>
@@ -13,23 +13,25 @@ export const face = (emoji) =>
 export const isOwn = (reaction) => reaction.actors.some((actor) => actor.id === 'me');
 
 // The emojis of one conversation, beside the message that a person reacts to. `find` gives a message as it is
-// now, `anchor` its button, and `done` shows what the service kept.
-export function reactionPicker({ account, chat, find, anchor, within, done }) {
-  const box = el('div', 'reactions');
+// now, `anchor` its button, `label` the name of the conversation, and `done` shows what the service kept.
+export function reactionPicker({ account, chat, label, find, anchor, within, done }) {
+  const box = el('div', 'reactions'),
+    note = muted('');
   box.popover = 'auto';
   box.role = 'dialog';
   box.ariaLabel = 'React';
+  // The focus waits here for the emojis.
+  box.tabIndex = -1;
+  note.role = 'status';
   // What the conversation takes, the message in front and whether all of the emojis show.
   let taken, now, whole;
   const isOpen = () => box.matches(':popover-open');
-  const own = () => {
-    const reaction = find(now.id)?.reactions?.find(isOwn);
-    return reaction && face(reaction.emoji);
-  };
+  // Telegram Premium allows more than one.
+  const own = () => (find(now.id)?.reactions ?? []).filter(isOwn).map((r) => face(r.emoji));
 
   const other = input('text', 'Another emoji');
   other.ariaLabel = 'Another emoji';
-  const use = button('React', () => other.value.trim() && choose(other.value), 'primary');
+  const use = button('React', () => other.value.trim() && choose(other.value.trim()), 'primary');
   use.type = 'submit';
   const form = el('form', 'row', other, use);
   form.onsubmit = (e) => e.preventDefault();
@@ -37,20 +39,25 @@ export function reactionPicker({ account, chat, find, anchor, within, done }) {
   function option(emoji, on) {
     // The same one again takes it away.
     const b = button(emoji, () => choose(on ? 'none' : emoji), 'emoji symbol');
+    b.classList.toggle('word', emoji === 'Custom');
     b.ariaPressed = String(on);
     if (on) b.title = 'Remove your reaction';
     return b;
   }
   function draw() {
     const mine = own(),
-      { emojis = [], any } = taken ?? {};
-    let shown = whole ? emojis : emojis.slice(0, 6);
-    if (mine && !shown.includes(mine)) shown = [mine, ...(whole ? shown : shown.slice(0, 5))];
+      { emojis = [], any } = taken ?? {},
+      most = whole ? emojis : emojis.slice(0, 6);
+    // The own ones are always there.
+    const shown = mine.every((emoji) => most.includes(emoji))
+      ? most
+      : [...new Set([...mine, ...emojis])].slice(0, whole ? undefined : 6);
+    const text = !taken ? 'Loading…' : !shown.length && 'This chat takes no reactions from here.';
+    if (text) tell(note, text);
     box.ariaBusy = String(!!now.busy);
     box.classList.toggle('whole', whole);
     pieces(box, [
-      ['wait', !taken && 1, () => muted('Loading…')],
-      ['none', taken && !shown.length && 1, () => muted('This chat takes no reactions.')],
+      ['note', !!text && 1, () => note],
       [
         'emojis',
         shown.length > 0 && [shown, mine],
@@ -58,7 +65,7 @@ export function reactionPicker({ account, chat, find, anchor, within, done }) {
           pieces(
             old ?? el('div', 'emojis'),
             shown.map((emoji) => {
-              const on = emoji === mine;
+              const on = mine.includes(emoji);
               return [emoji, [on], () => option(emoji, on)];
             }),
           ),
@@ -70,6 +77,8 @@ export function reactionPicker({ account, chat, find, anchor, within, done }) {
   function all() {
     whole = true;
     draw();
+    // One of them may be under a finger that presses twice.
+    each().forEach(calm);
     place();
     start();
   }
@@ -82,6 +91,8 @@ export function reactionPicker({ account, chat, find, anchor, within, done }) {
     if (target.matches('.emoji')) for (const b of each()) b.tabIndex = b === target ? 0 : -1;
   });
   box.onkeydown = (e) => {
+    // The key that opened them may still be down.
+    if (e.repeat && e.key === 'Enter') return e.preventDefault();
     const list = each(),
       from = list.indexOf(document.activeElement);
     if (from < 0) return;
@@ -109,13 +120,20 @@ export function reactionPicker({ account, chat, find, anchor, within, done }) {
     const below = spot.bottom + 6;
     const top = below + height + 8 <= innerHeight ? below : spot.top - height - 6;
     const left = Math.min(spot.left + (spot.width - width) / 2, innerWidth - width - 8);
-    box.style.top = Math.max(8, top) + 'px';
+    box.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + 'px';
     box.style.left = Math.max(8, left) + 'px';
   }
+  // The browser would say of the button of every message that it is open.
+  const expand = (on) => {
+    const b = anchor(now.id);
+    if (b) b.ariaExpanded = String(on);
+  };
+  box.onbeforetoggle = (e) => expand(e.newState === 'open');
   box.ontoggle = (e) => {
-    // The button that had the focus may have been made again.
-    if (e.newState === 'closed' && document.activeElement === document.body)
-      anchor(now?.id)?.focus({ preventScroll: true });
+    const { activeElement } = document;
+    // The button that had the focus may have been made again, or have left.
+    if (e.newState === 'closed' && (activeElement === document.body || box.contains(activeElement)))
+      (anchor(now.id) ?? within).focus({ preventScroll: true });
   };
   async function load() {
     const to = chat();
@@ -124,47 +142,67 @@ export function reactionPicker({ account, chat, find, anchor, within, done }) {
       if (to !== chat()) return;
       taken = answer;
     } catch (e) {
-      if (to === chat()) box.hidePopover();
+      // Nobody waits for it anymore.
+      if (to !== chat() || !isOpen()) return;
+      box.hidePopover();
       throw e;
     }
     if (!isOpen()) return;
     draw();
     place();
-    start();
+    if (box.contains(document.activeElement)) start();
   }
   async function choose(emoji) {
-    const here = now;
+    const here = now,
+      to = chat(),
+      name = label();
     if (here.busy) return;
     here.busy = true;
     box.ariaBusy = 'true';
     try {
-      await call('messages.react', { account, chat: chat(), message: here.id, emoji });
+      await call('messages.react', { account, chat: to, message: here.id, emoji });
       if (now === here) box.hidePopover();
+    } catch (e) {
+      here.tried = emoji;
+      // The person may be somewhere else by now.
+      throw to === chat() && box.isConnected ? e : Error('Not reacted to ' + name + '. ' + e.message);
     } finally {
       here.busy = false;
       if (now === here) box.ariaBusy = 'false';
     }
-    await done();
+    // It was accepted, whatever happens here.
+    await done().catch(() => {});
   }
   return {
     box,
     place,
+    // The message in front, while the emojis are open.
+    get message() {
+      return isOpen() ? now.id : undefined;
+    },
     toggle(id, e) {
       // The browser would only open or close it.
       e.preventDefault();
-      if (isOpen() && now.id === id) return box.hidePopover();
+      const again = isOpen() && now.id === id;
+      if (isOpen()) box.hidePopover();
+      if (again) return;
       now = { id };
       whole = false;
       other.value = '';
       draw();
-      if (!isOpen()) box.showPopover();
+      // The keyboard goes back and forth between them and this button.
+      box.showPopover({ source: anchor(id) });
       place();
+      box.focus();
       if (taken) start();
       else void attempt(load);
     },
     // The messages changed.
     update() {
       if (!isOpen()) return;
+      // What nobody confirmed is there after all, and another try would take it away again.
+      if (now.tried && face(now.tried) === (own().join() || 'none')) return box.hidePopover();
+      expand(true);
       draw();
       place();
     },

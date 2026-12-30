@@ -190,7 +190,7 @@ test('a reaction reaches the person, takes the place of the one before and leave
   await assert.rejects(react(chat, 'question', '👍'), /WhatsApp refused this reaction \(479\)/);
   server.verdict = () => '';
   for (const wrong of ['ok', '👍👍', '1', ' '])
-    await assert.rejects(react(chat, 'question', wrong), /Use one emoji, or none/);
+    await assert.rejects(react(chat, 'question', wrong), /Use one emoji, or the word none/);
   await assert.rejects(react(chat, 'other', '👍'), /Message not found/);
   assert.equal(server.received.length, 4);
   assert.deepEqual(now().reactions, []);
@@ -261,6 +261,8 @@ test('in a group a reaction names the author, and a channel takes none from here
     any: false,
   });
   assert.equal(server.received.length, 1);
+  server.group = { error: '403' };
+  await assert.rejects(react(group, 'first', '👍'), /WhatsApp does not let you write in this group/);
 });
 
 test('the newest choice says how long messages last, whichever address it names', async (t) => {

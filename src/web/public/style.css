@@ -1097,6 +1097,8 @@ audio {
 }
 .reactions {
   inset: auto;
+  /* Not only what is left from its place to the edge of the screen. */
+  width: max-content;
   margin: 0;
   max-width: calc(100vw - 16px);
   padding: 6px;
@@ -1152,6 +1154,13 @@ audio {
   padding: 0;
   font-size: 1.4rem;
   line-height: 1;
+}
+.emoji.word {
+  font-size: 0.62rem;
+}
+/* The list cuts what goes over its border. */
+.whole .emoji {
+  outline-offset: -3px;
 }
 .emoji[aria-pressed='true'] {
   background: var(--soft);

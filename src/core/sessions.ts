@@ -139,6 +139,7 @@ export class Sessions {
   constructor(store: Store, create: Factory = factory) {
     this.s = store;
     this.m = new Mirror(store);
+    this.m.freed = () => this.roomier();
     this.arrivals = new Arrivals(this.m);
     this.factory = create;
   }

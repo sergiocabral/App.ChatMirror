@@ -484,9 +484,12 @@ test('the menu reacts and replies to a message by its number, and leaves it alon
   const kept = run(...open, ...wrong);
   assert.deepEqual(did(kept), []);
   assert.equal(kept.match(/Error: Choose a number from the list\./g)?.length, 4);
-  assert.match(kept, /Error: Use one emoji, or none to remove your reaction\./);
+  assert.match(kept, /Error: Use one emoji, or the word none to remove your reaction\./);
   assert.match(kept, /Error: Nobody here takes this one\./);
   assert.equal(kept.match(/Messages \/ demo \/ ana chat/g)?.length, 1);
+  // Before any of them, an empty answer only goes back.
+  const empty = [['f'], ['v'], ['r'], ['r', 'mia'], ['s', '']].flatMap((keys) => ['m', 'demo', ...keys, '']);
+  assert.doesNotMatch(run(...empty), /Error|Send now/);
   // Without a text and a file there is nothing to confirm.
   assert.doesNotMatch(run(...open, 'r', '1', '', ''), /Send now/);
   assert.match(kept, /KEPT undefined/);
@@ -498,7 +501,7 @@ test('the menu reacts and replies to a message by its number, and leaves it alon
   const team = run('m', 'demo', 'v', 'team', 'e', '1', '2');
   assert.match(team, /Message \[1\]: .*\[1\] 👍  \[2\] 🔥\n\[Enter\] Cancel/);
   assert.deepEqual(did(team), ['REACTED team t1 🔥']);
-  assert.match(run('m', 'demo', 'v', 'quiet', 'e', '1'), /This chat takes no reactions\./);
+  assert.match(run('m', 'demo', 'v', 'quiet', 'e', '1'), /This chat takes no reactions from here\./);
   // An inbox never sends.
   assert.match(run('m', 'inbox', 'v', 'ana@example.com', 'e'), /Agenda\n\n\[B\] Back\n> \n\[B\] Back\n> /);
 });

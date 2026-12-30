@@ -39,7 +39,7 @@ Only send with explicit permission for the selected account, destination and con
 
 ### React
 
-Only react with explicit permission for the selected account and message. `chats reactions` lists the emojis that a chat takes, the most used first. When `any` is true, others work too. `messages react` takes one emoji, or `none` to remove your reaction, and answers after the provider accepts it. It needs no key, because repeating it changes nothing. See the [limits](./operations.md#react).
+Only react with explicit permission for the selected account and message. `chats reactions` lists the emojis that a chat takes, the most used first. When `any` is true, others work too. `messages react` takes one emoji, or `none` to remove your reaction, and answers after the provider accepts it. It needs no key, because repeating it never doubles a reaction. See the [limits](./operations.md#react).
 
 ```sh
 ./bin/chatmirror chats reactions --account personal-tg --chat 12345

@@ -583,12 +583,14 @@ test('scoped senders can check receipts only while the chat remains allowed', as
 
 test('reacting takes the permission to send, in a chat of the profile and to a message that is here', async (t) => {
   const { hooks, guest, op, account, store, sessions } = await fixture(t);
-  const done: unknown[] = [];
+  const done: unknown[] = [],
+    slow = Promise.withResolvers<void>();
   Object.assign(sessions.client(store.account(account)), {
     reactions: async () => ['🔥', '👍'],
     react: async (m: Message, emoji: string | null) => {
       done.push([m.chat.id, m.id, emoji]);
       if (emoji === '😱') throw Error('Something with private details');
+      if (emoji === '🔥') await slow.promise;
     },
   });
   type Client = typeof guest;
@@ -611,8 +613,19 @@ test('reacting takes the permission to send, in a chat of the profile and to a m
     ['a', '1', '👍'],
     ['a', '1', null],
   ]);
-  await assert.rejects(react(op, 'a', '😱'), (e: Error) => /^Nobody confirmed this reaction/.test(e.message));
-  await assert.rejects(react(op, 'a', 'ok'), /Use one emoji, or none/);
+  // The next one on the same message waits for the one before, whatever becomes of it. No other message does.
+  const [failed, first, last] = ['😱', '🔥', '👍'].map((emoji) => react(op, 'a', emoji));
+  await assert.rejects(failed, (e: Error) => /^Nobody confirmed this reaction/.test(e.message));
+  await react(op, 'b');
+  assert.deepEqual(done.slice(2), [
+    ['a', '1', '😱'],
+    ['a', '1', '🔥'],
+    ['b', '1', '👍'],
+  ]);
+  slow.resolve();
+  await Promise.all([first, last]);
+  assert.deepEqual(done.slice(5), [['a', '1', '👍']]);
+  await assert.rejects(react(op, 'a', 'ok'), /Use one emoji, or the word none/);
   await assert.rejects(react(op, 'a', '👍', 'missing'), /Message not found/);
   await assert.rejects(react(op, 'missing'), /not found/);
   // The other accounts of this test have clients that cannot react, like an inbox, which never sends.
@@ -633,7 +646,7 @@ test('reacting takes the permission to send, in a chat of the profile and to a m
   await assert.rejects(react(op, 'a', '👍', 'photo'), /A cleanup removed the text/);
   hooks.first.deleted('b', ['1']);
   await assert.rejects(react(op, 'b'), /Cannot react to a deleted message/);
-  assert.equal(done.length, 3);
+  assert.equal(done.length, 6);
 });
 
 test('read profiles get reactions only with the original permitted message', async (t) => {

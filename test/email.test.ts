@@ -296,6 +296,28 @@ test('deletion previews, moves to the Trash and removes the local copies', async
   await assert.rejects(call('messages.delete', { account: 'phone', olderThan: '30d' }), /Only email/);
 });
 
+test('an email that leaves makes room at once for a file that waits', async (t) => {
+  const { mail, store, connect, until, call } = await fixture(t);
+  await call('accounts.configure', { quota: 300000 });
+  const deliver = (name: string) => {
+    const file = attachment('plan.pdf', Buffer.alloc(200000, 'x'));
+    const content = { mime: 'multipart/mixed', parts: [{ mime: 'text/plain', body: 'The plan' }, file] };
+    mail.deliver({ from: name + '@example.com', subject: 'Plan', content });
+  };
+  const waits = (name: string) =>
+    store.one<{ error: string | null }>(
+      "SELECT json_extract(data,'$.media.error') error FROM messages WHERE chat=? AND download IN ('','pending')",
+      name + '@example.com',
+    )?.error;
+  deliver('ana');
+  await connect();
+  await until(() => waits('ana') === null);
+  deliver('bob');
+  await until(() => waits('bob') === 'waiting for space');
+  const { confirmation } = await call('messages.delete', { chat: 'ana@example.com' });
+  await call('messages.delete', { chat: 'ana@example.com', confirmation });
+  await until(() => waits('bob') === null);
+});
 test('a deletion never counts an email that is still in the inbox', async (t) => {
   const { mail, connect, until, idle, list, call, sessions, account } = await fixture(t);
   mail.deliver({ subject: 'First' });

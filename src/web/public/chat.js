@@ -440,6 +440,7 @@ export function conversation({ account, accounts, main, open, home, manage, chos
   );
   const feed = messageFeed({
     account: key,
+    label: () => chat?.label,
     receiveOnly,
     queue,
     reply: receiveOnly
