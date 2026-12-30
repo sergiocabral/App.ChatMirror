@@ -97,7 +97,8 @@ const none = { messages: 0, mine: 0, files: 0, bytes: 0, missing: 0, missingByte
 type Counts = typeof none;
 // One chat, with whether the choice is its own or the one for its type.
 export type Use = Counts & { id: string; label: string; kind: Kind; keep: Keep; own: boolean };
-export type TypeUse = Counts & { kind: Kind; keep: Keep; chats: number };
+// Of the files here, `following` leaves out those of chats with a choice of their own.
+export type TypeUse = Counts & { kind: Kind; keep: Keep; chats: number; following: number };
 // What each type and each chat keep and the space of their files, the largest first. A file that is not here
 // counts the same, so a choice does not change the order. Contacts without messages only come with a search.
 export function chatUsage(
@@ -122,11 +123,16 @@ export function chatUsage(
     all = entries(s, a.id, allowed),
     { found } = search(query);
   const types = offered[a.provider].map((kind) => {
-    const type: TypeUse = { kind, keep: known.get(kind) ?? 'everything', chats: 0, ...none };
+    const type: TypeUse = {
+      ...{ kind, keep: known.get(kind) ?? 'everything', chats: 0 },
+      ...none,
+      following: 0,
+    };
     for (const r of all) {
       const its = r.type === kind && counts.get(r.entry.id);
       if (!its) continue;
       type.chats++;
+      if (!r.own) type.following += its.files;
       for (const key of Object.keys(none) as (keyof Counts)[]) type[key] += its[key];
     }
     return type;

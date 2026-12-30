@@ -362,7 +362,7 @@ export class Api {
           v as { chat?: string; query?: string; offset: number; limit: number },
         );
       case 'chats.keep': {
-        const plan = planKeeping(store, a, { chats, kind: v.kind }, v.keep);
+        const plan = planKeeping(store, a, { chats, kind: v.kind, allowed }, v.keep);
         const { scopes, choice, moves } = plan;
         const confirmation =
           plan.stops && this.previews.verify({ owner, keep: a.id, scopes, choice }, v.confirmation);
@@ -414,7 +414,7 @@ export class Api {
         return { account: a.id, requested: s.refetch(a, v.chat, v.message, v.limit) };
       case 'attachments.release':
         check(!chats || !v.kind, 'Choose some chats or one type of chat.');
-        return release(s.m, this.previews, owner, a, { chats, kind: v.kind }, v.confirmation);
+        return release(s.m, this.previews, owner, a, { chats, kind: v.kind, allowed }, v.confirmation);
       case 'sync.pause':
         await s.pause(a);
         break;

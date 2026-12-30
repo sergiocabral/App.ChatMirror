@@ -346,7 +346,9 @@ export class Sessions {
       this.s.askAuthors(a.id);
     }
     this.refetch(a);
-    this.s.run('DELETE FROM attempts WHERE account=?', a.id);
+    // Everything starts over, and what a person asked for goes on being wanted.
+    this.s.run('DELETE FROM attempts WHERE account=? AND tries>=0', a.id);
+    this.s.run('UPDATE attempts SET tries=-1,after=0 WHERE account=?', a.id);
     const fresh = this.s.account(a.id);
     if (r) {
       r.media = r.tries = 0;

@@ -58,8 +58,9 @@ function near(node, load) {
 const later = (node) => setTimeout(() => node.isConnected && nearby.observe(node), 3000);
 
 // What happened to a file that is not here.
-function missing({ media: { removed, error }, download }) {
+function missing({ media: { removed, error }, download, deleted }) {
   if (removed) return 'Removed from this archive.';
+  if (deleted) return 'Not downloaded before the message was deleted.';
   if (download === 'skipped') return 'Not downloaded, as chosen.';
   if (download === 'gone')
     return error === 'too old, it may still open on the phone'

@@ -131,13 +131,12 @@ export function finder(load) {
     timer;
   async function look() {
     const mine = ++turn;
-    const { items, shown, total, also } = await load(search.value.trim());
+    const query = search.value.trim();
+    const { items, shown, total, also } = await load(query);
     if (mine !== turn) return;
     also?.();
-    pieces(
-      list,
-      items.length ? [...items, others(shown, total)] : [['none', 1, () => empty('Nobody with this name.')]],
-    );
+    const none = query ? 'Nobody with this name.' : 'No conversations yet.';
+    pieces(list, items.length ? [...items, others(shown, total)] : [['none', none, () => empty(none)]]);
   }
   search.oninput = () => {
     clearTimeout(timer);

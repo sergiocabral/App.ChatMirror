@@ -741,6 +741,8 @@ export function conversation({ account, accounts, main, open, home, manage, chos
       };
       draw();
       modal('Conversation', body);
+      // The list has nobody of whom nothing was ever saved.
+      if (asked && !receiveOnly && !chat.keep) void saved().catch(() => {});
     };
     pieces(head, [
       ['back', 1, () => tool('Back to chats', 'back', leave, 'mobile')],

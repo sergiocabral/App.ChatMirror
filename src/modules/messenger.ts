@@ -46,9 +46,9 @@ function accept(m: Mirror, a: Account, request: string, sent: Sent) {
     try {
       // Sending to a new person is when WhatsApp tells the other address, which their answer uses.
       relate(store, a, [sent.chat.id]);
-      kept &&= m.keeps(a, sent.chat) !== 'nothing';
       // Use the very same ingestion path as an incoming event. Echoes deduplicate on the provider ID.
       if (kept) m.ingest(a, sent);
+      kept &&= m.keeps(a, sent.chat) !== 'nothing';
     } catch {
       m.gap(a, 'An accepted message is missing locally. Resume history.');
     }

@@ -6,6 +6,7 @@ import { deflateSync } from 'node:zlib';
 import { proto } from '@whiskeysockets/baileys';
 import { dayMs } from '../src/core/model.ts';
 import { Store } from '../src/core/store.ts';
+import { Api } from '../src/interfaces/api.ts';
 import { Messenger } from '../src/modules/messenger.ts';
 import { until } from './until.ts';
 import { group, me, now, past, people, refusal, whatsapp } from './whatsapp-server.ts';
@@ -153,6 +154,33 @@ test('a phone that answers late leaves no hole', async (t) => {
   assert.equal(saved().length, 300);
   assert.equal(sessions.status(account()).issue, '');
   assert.equal(sessions.clients.get('demo')!.again, Infinity);
+});
+
+test('a choice to keep nothing ends the questions about a chat, and another one goes on from there', async (t) => {
+  const { server, sessions, account, clients, saved } = await whatsapp(t);
+  const { chats, messages } = past('m', 330);
+  for (const [i, message] of messages.entries()) message.messageTimestamp = now() - (i + 1) * 7200;
+  const api = new Api(sessions);
+  const keep = async (keep: string) => {
+    const args = { account: 'demo', chat: people[0].lid + '@lid', keep };
+    const { confirmation } = (await api.call('owner', 'chats.keep', args)) as { confirmation: string };
+    if (confirmation) await api.call('owner', 'chats.keep', { ...args, confirmation });
+  };
+  server.phone = async (_, id) => {
+    const from = messages.findIndex(({ key }) => key.id === id) + 1;
+    if (server.asked.length === 2) await keep('nothing');
+    return { messages: messages.slice(from, from + 50) };
+  };
+  await sessions.connect(account());
+  server.history(clients[0].socket!, { chats, messages: messages.slice(0, 20) });
+  await until(() => sessions.status(account()).syncing);
+  await until(() => !sessions.status(account()).syncing);
+  assert.deepEqual([server.asked.length, saved().length], [2, 70]);
+  await keep('default');
+  sessions.tick();
+  await until(() => sessions.status(account()).syncing);
+  await until(() => !sessions.status(account()).syncing);
+  assert.equal(saved().length, 330);
 });
 
 test('a conversation that takes the phone too long does not end there', async (t) => {

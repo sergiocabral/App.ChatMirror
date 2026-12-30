@@ -318,7 +318,7 @@ test('the menu chooses what chats keep, and deletes only what a person confirms'
   const second = run('demo\nk\n1-2\ne\n1\nl\ndemo\nb\nq\n');
   assert.match(second, /Saved\. 2 files \(2 TB\) entered the queue\./);
   assert.match(second, /Supergroup · everything, chosen for this chat/);
-  assert.match(second, /Deleted 1 file \(3 MB\)\./);
+  assert.match(second, /Deleted 1 file\./);
   assert.deepEqual(states()[0], { book: 'pending', here: 'skipped', mine: 'skipped', news: 'pending' });
   // Nothing needs another answer. An empty one changes nothing.
   assert.match(run('demo\nk\n/\nnews\n1\nn\n\nb\nq\n'), /will not be saved.*Continue/);

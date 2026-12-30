@@ -1,4 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { setImmediate as turn } from 'node:timers/promises';
 import type { Previews } from '../core/maintenance.ts';
 import { check, dayMs, isoDay, type Account, type RecordData } from '../core/model.ts';
 import { leftOut, within, type Scope } from './keeping.ts';
@@ -157,8 +158,8 @@ export async function release(
     .map((r) => r.chat)
     .filter((id) => m.keeps(a, { id }) !== 'everything');
   check(!scope.chats || chats.length, 'These chats keep their files. Choose that first with chats.keep.');
-  const rows = s.all<Row>(
-    `SELECT * FROM messages WHERE account=? AND bytes>0 AND chat IN (SELECT value FROM json_each(?))
+  const rows = s.all<Pick<Row, 'chat' | 'id' | 'bytes'>>(
+    `SELECT chat,id,bytes FROM messages WHERE account=? AND bytes>0 AND chat IN (SELECT value FROM json_each(?))
  ORDER BY chat,id`,
     a.id,
     JSON.stringify(chats),
@@ -176,16 +177,24 @@ export async function release(
   const confirmation = previews.verify({ owner, release: a.id, items }, token);
   if (confirmation) return { ...report, confirmation, deleted: 0 };
   m.verify(a);
-  s.tx(() => {
-    for (const r of rows) {
-      const data = record(r),
-        { file, ...media } = data.media!,
-        there = again && !data.deleted;
-      m.unlink(a, r);
-      data.media = there ? { ...media, error: leftOut } : { ...media, removed: true };
-      m.save(a, data, null, there ? 'skipped' : '', 0);
-    }
-  });
+  let deleted = 0;
+  for (let i = 0; i < rows.length; i += 200) {
+    s.tx(() => {
+      for (const { chat, id } of rows.slice(i, i + 200)) {
+        // The rest of the program works between these steps, and the person may have chosen again.
+        const r = m.row(a, chat, id);
+        if (!r?.bytes || m.keeps(a, { id: chat }) === 'everything') continue;
+        const data = record(r),
+          { file, ...media } = data.media!,
+          there = again && !data.deleted;
+        m.unlink(a, r);
+        data.media = there ? { ...media, error: leftOut } : { ...media, removed: true };
+        m.save(a, data, null, there ? 'skipped' : '', 0);
+        deleted++;
+      }
+    });
+    await turn();
+  }
   await m.flushAll(a);
-  return { ...report, confirmation: null, deleted: rows.length };
+  return { ...report, confirmation: null, deleted };
 }

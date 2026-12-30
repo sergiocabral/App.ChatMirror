@@ -38,6 +38,8 @@ export class Reactions {
   add(a: Account, chat: string, id: string, change: ReactionChange, alternate?: string) {
     const event = { chat, alternate, change };
     if (this.deliver(a, chat, id, event) || (alternate && this.deliver(a, alternate, id, event))) return;
+    // Here the original never comes.
+    if (this.m.keeps(a, { id: chat }) === 'nothing') return;
     if (this.count >= 2048) {
       const first = this.waiting.keys().next().value!;
       this.count -= this.waiting.get(first)!.length;

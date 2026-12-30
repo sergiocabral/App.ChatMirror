@@ -1,5 +1,6 @@
 import { check, providerNames, type Account, type Provider } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
+import { canonical, linked } from './addresses.ts';
 
 // What a chat keeps from now on. Without files, their names and sizes stay, and a person may ask for each one.
 export const keeps = ['everything', 'text', 'nothing'] as const;
@@ -12,8 +13,9 @@ export const offered: Record<Provider, Kind[]> = {
   telegram: [...kinds],
   email: [],
 };
-// Some chats, or the ones of a type without a choice of their own, also in the future.
-export type Scope = { chats?: string[]; kind?: Kind };
+// Some chats, or the ones of a type without a choice of their own, also in the future. Without a list of what
+// this reader may see, everything counts.
+export type Scope = { chats?: string[]; kind?: Kind; allowed?: string[] };
 // Without a choice of its own, a chat follows its type, and a type keeps everything.
 export type Choice = Keep | 'default';
 type Move = { chat: string; from: Keep; to: Keep };
@@ -45,19 +47,28 @@ export function keepOf(s: Store, a: Account, chat: string, kind?: string | null)
   );
   return found?.keep ?? 'everything';
 }
+// A person may still have two conversations here, and one choice is for both.
+function people(s: Store, a: Account, chats: string[], allowed?: string[]) {
+  const all = new Set(chats);
+  for (const [one, other] of linked(a, chats))
+    if (canonical(s, a, one) !== canonical(s, a, other) && (!allowed || allowed.includes(other)))
+      all.add(other);
+  return all;
+}
 // The known chats in this scope, or all of them.
-export function within(s: Store, a: Account, { chats, kind }: Scope) {
-  const wanted = chats && new Set(chats),
+export function within(s: Store, a: Account, { chats, kind, allowed }: Scope) {
+  const wanted = chats && people(s, a, chats, allowed),
     known = chosen(s, a.id);
   const found = s
     .all<{ chat: string; kind: string | null }>('SELECT chat,kind FROM chats WHERE account=?', a.id)
     .map((r) => ({ chat: r.chat, type: kindOf(r.chat, r.kind) }))
     .filter((r) => (wanted ? wanted.has(r.chat) : !kind || (r.type === kind && !known.has(r.chat))));
-  check(!wanted || found.length === wanted.size, 'Conversation not found.');
+  const here = new Set(found.map((r) => r.chat));
+  check(!chats?.some((id) => !here.has(id)), 'Conversation not found.');
   return found;
 }
 export function plan(s: Store, a: Account, scope: Scope, choice: Choice): Plan {
-  const { chats, kind } = scope;
+  const { chats, kind, allowed } = scope;
   check(a.provider !== 'email', 'An inbox is always copied whole.');
   check(!chats?.length !== !kind, 'Choose some chats or one type of chat.');
   check(!kind || offered[a.provider].includes(kind), providerNames[a.provider] + ' has no such chats.');
@@ -68,7 +79,7 @@ export function plan(s: Store, a: Account, scope: Scope, choice: Choice): Plan {
     to: choice === 'default' ? ((chats && known.get(type)) ?? 'everything') : choice,
   }));
   const stops = choice === 'nothing' || moves.some((m) => m.to === 'nothing');
-  return { scopes: chats ?? [kind!], choice, moves, stops };
+  return { scopes: chats ? [...people(s, a, chats, allowed)] : [kind!], choice, moves, stops };
 }
 export function choose(s: Store, a: Account, { scopes, choice, moves }: Plan) {
   return s.tx(() => {
@@ -84,7 +95,7 @@ export function choose(s: Store, a: Account, { scopes, choice, moves }: Plan) {
 }
 type Files = { files: number; bytes: number };
 // Make the queue of these chats follow what they keep. Also tells what is still here from chats that keep no files.
-export function align(s: Store, a: Account, chats: string[], waiting = "'pending','failed'") {
+export function align(s: Store, a: Account, chats: string[]) {
   const all = chats.filter((chat) => keepOf(s, a, chat) === 'everything'),
     whole = new Set(all),
     others = chats.filter((chat) => !whole.has(chat));
@@ -95,7 +106,7 @@ export function align(s: Store, a: Account, chats: string[], waiting = "'pending
       a,
       others,
       // The ones that a person asked for still come.
-      `download IN (${waiting}) AND NOT EXISTS (SELECT 1 FROM attempts t
+      `download IN ('pending','failed') AND NOT EXISTS (SELECT 1 FROM attempts t
  WHERE t.account=messages.account AND t.chat=messages.chat AND t.id=messages.id AND t.tries<0)`,
       'skipped',
       `json_set(data,'$.media.error','${leftOut}')`,
@@ -115,10 +126,10 @@ export function align(s: Store, a: Account, chats: string[], waiting = "'pending
   return files;
 }
 // Something that ignores the choices, such as an earlier version, may have left files in the queue.
-export function realign(s: Store, a: Account, waiting = "'pending'") {
+export function realign(s: Store, a: Account) {
   if (!chosen(s, a.id).size) return;
   const chats = within(s, a, {}).map((r) => r.chat);
-  s.tx(() => align(s, a, chats, waiting));
+  s.tx(() => align(s, a, chats));
 }
 function change(s: Store, a: Account, chats: string[], from: string, to: string, data: string) {
   const list = JSON.stringify(chats),

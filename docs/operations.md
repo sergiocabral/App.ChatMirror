@@ -49,12 +49,12 @@ Telegram may request a one-time login code and then the password previously set 
 
 Every chat keeps its text and its files until you choose otherwise. A choice for one type of chat also covers the chats that begin later. A chat may have a choice of its own, which prevails. Use **C → account → K** in the menu, **Manage → What to keep** or the name of a conversation on the page, or the commands below.
 
-| Choice       | What is saved from now on                                                           |
-| ------------ | ----------------------------------------------------------------------------------- |
-| `everything` | Text and files.                                                                     |
-| `text`       | Text, with the name and size of each file. A file comes only when you ask for it.   |
-| `nothing`    | No new messages. Edits, deletions and reactions still reach the ones that are here. |
-| `default`    | A chat follows its type again. A type goes back to `everything`.                    |
+| Choice       | What is saved from now on                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------------------- |
+| `everything` | Text and files.                                                                                            |
+| `text`       | Text, with the name and size of each file. A file comes only when you ask for it.                          |
+| `nothing`    | No new messages. Edits, deletions and reactions still reach the ones that are here, while ChatMirror runs. |
+| `default`    | A chat follows its type again. A type goes back to `everything`.                                           |
 
 ```sh
 chatmirror chats usage --account personal-tg
@@ -64,10 +64,10 @@ chatmirror attachments release --account personal-tg --kind channel
 chatmirror attachments retry --account personal-tg --chat 12345 --message 42
 ```
 
-- The types are `direct`, `group`, `supergroup` and `channel`. Telegram turns a group into a supergroup when it grows or becomes public. WhatsApp has no supergroups. An inbox is always copied whole.
+- The types are `direct`, `group`, `supergroup` and `channel`. Telegram turns a group into a supergroup when it grows or becomes public. For ChatMirror the supergroup is a new chat, which follows the choice for its type. WhatsApp has no supergroups. An inbox is always copied whole.
 - `chats usage` shows the space of each type and of each chat, the largest first, with how many messages are yours. `missing` counts the files that are not here but may still come.
 - With `text`, files leave the queue and count as `skipped`, except the ones that you asked for one by one. After `everything` they enter it again, but WhatsApp only keeps files for some weeks.
-- With `nothing`, the first call only answers with a warning and a confirmation. After another choice, ChatMirror reads on Telegram what arrived in the meantime. WhatsApp sends each message once, so those are lost. A message that you send to such a chat keeps no copy here.
+- With `nothing`, the first call only answers with a warning and a confirmation. After another choice, ChatMirror reads on Telegram what arrived in the meantime. WhatsApp sends each message once, so those are lost. A message that you send to such a chat keeps no copy here. If a device cannot open it and asks WhatsApp for it again, ChatMirror may no longer have it to send.
 - What is already here stays. The menu and the page offer to delete the files, and `attachments release` does the same in two steps, like any [cleanup](#local-cleanup). It never touches a chat that keeps everything. Telegram may send a deleted file again, while the chat still has it. WhatsApp does not.
 
 ## Email inboxes

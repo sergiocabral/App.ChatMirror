@@ -644,6 +644,8 @@ export class WhatsApp implements Client {
         at = oldest.at;
       while (at > since) {
         const page = await this.insist(from, at);
+        // The person may no longer want this past. It stays open, for the day when they do.
+        if (!this.hooks.wanted(oldest.chat.id)) break;
         const chat = page?.chats.find((c) => c.id === from.remoteJid) ?? page?.chats[0];
         const next = page?.messages
           .filter((m) => m.key?.id && Number(m.messageTimestamp) > 0)

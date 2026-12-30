@@ -15,6 +15,7 @@ import { filePath, sessionDir } from '../src/core/disk.ts';
 import { consolidate } from '../src/modules/consolidate.ts';
 import { observe } from '../src/modules/addresses.ts';
 import { choose, plan, type Choice } from '../src/modules/keeping.ts';
+import { Reactions, type Arrival } from '../src/modules/arrivals.ts';
 import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { parsePage } from '../src/modules/transcript.ts';
 import { isoDay, type Account, type Message } from '../src/core/model.ts';
@@ -260,7 +261,7 @@ test('what to keep of a person follows to the other address, and the files with 
   const media = { name: 'photo.jpg', mime: 'image/jpeg', size: 10 };
   m.ingest(a, { ...msg(phone, 'left'), media, pointer: 'fake' });
   m.ingest(a, { ...msg(lid, 'waits'), media, pointer: 'fake' });
-  pick(a, phone, 'text');
+  choose(s, a, plan(s, a, { chats: [phone], allowed: [phone] }, 'text'));
   assert.equal(m.row(a, lid, 'waits')!.download, 'pending');
   m.flush(a, -1);
   assert.ok(consolidate(s, a, consolidate(s, a).confirmation).applied);
@@ -269,6 +270,98 @@ test('what to keep of a person follows to the other address, and the files with 
     ['skipped', 'skipped'],
   );
   assert.equal(m.keeps(a, { id: lid }), 'text');
+});
+test('while a person still has two conversations, one choice is for both', async (t) => {
+  const { s, m, a } = fixture(t);
+  const sessions = new Sessions(s),
+    api = new Api(sessions);
+  const call = async (op: string, args: object, owner = 'owner') =>
+    (await api.call(owner, op, { account, ...args })) as any;
+  const keep = async (args: object, owner?: string) => {
+    const { confirmation, chats } = await call('chats.keep', args, owner);
+    return confirmation ? (await call('chats.keep', { ...args, confirmation }, owner)).chats : chats;
+  };
+  const arrive = (...items: Arrival[]) => {
+    sessions.arrivals.keep(a, a.identity, items);
+    sessions.arrivals.apply(a, new Reactions(m), 50);
+  };
+  const message = (chat: string, id: string): Arrival => ({
+    type: 'message',
+    message: msg(chat, id),
+    history: false,
+  });
+  const saved = () => s.all<{ id: string }>('SELECT id FROM messages ORDER BY id').map((r) => r.id);
+  const choices = () =>
+    s
+      .all<{ scope: string; keep: string }>('SELECT scope,keep FROM keeping ORDER BY scope')
+      .map((r) => [r.scope, r.keep]);
+  // The person wrote from the number, and then from the other address.
+  arrive(message(phone, '1'));
+  await keep({ chat: phone, keep: 'everything' });
+  await keep({ kind: 'direct', keep: 'nothing' });
+  arrive(message(lid, '2'), message(phone, '3'), message('222@lid', '4'));
+  assert.deepEqual(saved(), ['1', '2', '3']);
+  assert.equal(await keep({ chat: lid, keep: 'nothing' }), 2);
+  arrive(message(lid, '5'), message(phone, '6'));
+  assert.deepEqual(saved(), ['1', '2', '3']);
+  // A reaction finds its message under any of them, whatever they keep.
+  arrive({
+    ...{ type: 'reaction', chat: lid, id: '1' },
+    change: { type: 'actor', actor: { id: lid }, emoji: '👍', observedAt: at + 1 },
+  });
+  assert.equal((m.message(a, phone, '1') as any).reactions[0].emoji, '👍');
+  assert.equal(await keep({ chat: phone, keep: 'default' }), 2);
+  arrive(message(lid, '7'));
+  assert.deepEqual(choices(), [['direct', 'nothing']]);
+  // The provider may only tell later that two addresses are of the same person.
+  const number = '12025550177@s.whatsapp.net';
+  arrive(message(number, 'a'));
+  await keep({ chat: number, keep: 'everything' });
+  arrive(message('777@lid', 'b'));
+  const learn = (phone: string, lid: string) => {
+    const keys = new DatabaseSync(path.join(sessionDir(account), 'auth.sqlite'));
+    keys.exec(
+      `INSERT INTO signal_keys VALUES('lid-mapping','${phone}','"${lid}"'),('lid-mapping','${lid}_reverse','"${phone}"')`,
+    );
+    keys.close();
+  };
+  learn('12025550177', '777');
+  arrive(message('777@lid', 'c'));
+  assert.deepEqual(saved(), ['1', '2', '3', 'c']);
+  await keep({ chat: '777@lid', keep: 'default' });
+  // Or that somebody has a new number, which already wrote here.
+  const current = '12025550189@s.whatsapp.net';
+  s.run('INSERT INTO chat_addresses VALUES(?,?,?)', account, '12025550188@s.whatsapp.net', '888@lid');
+  arrive(message(current, 'd'), message('888@lid', 'e'));
+  choose(s, a, plan(s, a, { chats: [current] }, 'everything'));
+  learn('12025550189', '888');
+  arrive(message('888@lid', 'f'));
+  assert.deepEqual(saved(), ['1', '2', '3', 'c', 'f']);
+  assert.equal(await keep({ chat: '888@lid', keep: 'default' }), 2);
+  // Once there is one conversation, only its address has a choice.
+  s.run('INSERT INTO unified VALUES(?)', account);
+  arrive(message('222@lid', 'g'));
+  assert.equal(await keep({ chat: '222@lid', keep: 'everything' }), 1);
+  arrive(message('222@lid', 'h'));
+  assert.deepEqual(choices(), [
+    ['222@lid', 'everything'],
+    ['direct', 'nothing'],
+  ]);
+  await keep({ chat: '222@lid', keep: 'default' });
+  s.run('DELETE FROM unified');
+  // A profile chooses only for what it may see, also when the provider links it to something else.
+  setProfile('laptop', {
+    permissions: ['read', 'manage'],
+    accounts: [account],
+    chats: { [account]: [phone] },
+  });
+  assert.equal(await keep({ chat: phone, keep: 'everything' }, 'laptop'), 1);
+  arrive(message(lid, '8'), message(phone, '9'));
+  assert.deepEqual(choices(), [
+    [phone, 'everything'],
+    ['direct', 'nothing'],
+  ]);
+  assert.deepEqual(saved(), ['1', '2', '3', '9', 'c', 'f', 'h']);
 });
 test('local maintenance locks out concurrent sync and confirmation survives a process restart', async (t) => {
   const { s, m, a } = fixture(t);

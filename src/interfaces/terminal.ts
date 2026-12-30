@@ -179,7 +179,7 @@ export function useLine(r: Use | TypeUse, number: number, columns = process.stdo
 type Usage = { types: TypeUse[]; total: number; rows: Use[] };
 type Files = { files: number; bytes: number };
 type Choosing = { warning?: string; confirmation: string | null; queued: Files; leftOut: Files; here: Files };
-type Release = Files & { again: boolean; confirmation: string | null };
+type Release = Files & { again: boolean; confirmation: string | null; deleted: number };
 // Choose what the chats of an account keep, one by one, several at once or by type.
 export async function whatToKeep(
   { id: account }: Pick<Account, 'id'>,
@@ -227,8 +227,11 @@ export async function whatToKeep(
     );
     if ((await ask('Type ' + account + ' to delete them, or Enter to keep them: ')).trim() !== account)
       return;
-    await call('attachments.release', { account, ...scope, confirmation: plan.confirmation });
-    print('Deleted ' + files(plan) + '.');
+    const { deleted } = (await call('attachments.release', {
+      ...{ account, ...scope },
+      confirmation: plan.confirmation,
+    })) as Release;
+    print('Deleted ' + deleted + (deleted === 1 ? ' file.' : ' files.'));
   }
   let query = '',
     offset = 0;
@@ -242,7 +245,7 @@ export async function whatToKeep(
     print('\n' + wrap('What to keep / ' + account + (query ? ' / Search · ' + clean(query) : '')));
     print(wrap(types.map((r) => typeNames[r.kind][1] + ': ' + keepNames[r.keep]).join(' · ')));
     print(`Page ${offset / limit + 1} of ${Math.max(1, Math.ceil(total / limit))} · Largest first`);
-    if (!rows.length) print('No matches.');
+    if (!rows.length) print(query ? 'No matches.' : 'No conversations yet.');
     rows.forEach((row, i) => print(useLine(row, i + 1)));
     if (rows.length) print('[1-' + rows.length + '] Choose for chats, such as 2 or 1,3-5');
     print('[T] Choose for a type  [/] Search');

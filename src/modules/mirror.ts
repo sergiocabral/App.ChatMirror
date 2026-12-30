@@ -273,10 +273,10 @@ export class Mirror {
       at,
     );
   }
-  // False means the source message may still be in transit.
+  // False means that the message is not here.
   react(a: Account, chat: string, id: string, change: ReactionChange) {
     const row = this.row(a, chat, id);
-    if (!row) return this.keeps(a, { id: chat }) === 'nothing';
+    if (!row) return false;
     chat = row.chat;
     if (
       change.type === 'actor' &&
@@ -325,15 +325,13 @@ export class Mirror {
         }
     }
   }
+  private place(a: Account, chat: string, file: string) {
+    return this.room(a, chat).folder + '/' + file;
+  }
   // A file leaves with the next flush, once the change to the index is safe.
   unlink(a: Account, r: Row) {
     const file = record(r).media?.file;
-    if (file)
-      this.store.run(
-        'INSERT OR IGNORE INTO garbage VALUES(?,?)',
-        a.id,
-        this.room(a, r.chat).folder + '/' + file,
-      );
+    if (file) this.store.run('INSERT OR IGNORE INTO garbage VALUES(?,?)', a.id, this.place(a, r.chat, file));
   }
   drop(a: Account, r: Row) {
     this.unlink(a, r);
@@ -422,7 +420,7 @@ export class Mirror {
  WHERE account=? AND json_extract(data,'$.media.file') IS NOT NULL`,
         a.id,
       );
-      realign(this.store, a, "'failed'");
+      realign(this.store, a);
     }
   }
   // True if there may be more pages to write.
@@ -430,17 +428,27 @@ export class Mirror {
     const s = this.store;
     this.present(a);
     this.warn(a);
-    // There may be thousands. What a failure leaves on the list is only missing the next time.
+    // There may be thousands, or very large ones, so each step is short. What a failure leaves on the list is
+    // only missing the next time.
     const files = s.all<{ path: string }>(
       'SELECT path FROM garbage WHERE account=? LIMIT ?',
       a.id,
       limit < 0 ? -1 : 64,
     );
-    for (const { path } of files) fs.rmSync(filePath(a.root, path, true), { force: true });
-    if (files.length)
+    const gone: string[] = [],
+      end = limit < 0 ? Infinity : Date.now() + 50;
+    for (const { path } of files) {
+      // Somebody may have removed the whole folder.
+      if (fs.existsSync(within(a.root, path))) fs.rmSync(filePath(a.root, path, true), { force: true });
+      gone.push(path);
+      if (Date.now() > end) break;
+    }
+    if (gone.length)
       s.tx(() => {
-        for (const { path } of files) s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, path);
+        for (const path of gone) s.run('DELETE FROM garbage WHERE account=? AND path=?', a.id, path);
       });
+    // The folder of a sender leaves with its last page, so in an inbox the files go first.
+    if (gone.length && limit >= 0 && a.provider === 'email') return true;
     return this.writePages(a, limit, cleanup);
   }
   // Every pending page and file, in steps that let the rest of the program run.
@@ -512,7 +520,11 @@ export class Mirror {
       this.manifest(a);
     }
     this.store.tx(() => {
-      for (const table of ['messages', 'pages', 'chats', 'requests', 'history', 'attempts', 'arrivals'])
+      for (const table of [
+        ...['messages', 'pages', 'chats', 'requests', 'history', 'attempts', 'arrivals'],
+        // Without its folder, nothing could leave. The pages there still tell what it has.
+        'garbage',
+      ])
         this.store.run('DELETE FROM ' + table + ' WHERE account=?', a.id);
       this.store.run('UPDATE accounts SET active=-1 WHERE id=?', a.id);
     });
@@ -678,6 +690,12 @@ export class Mirror {
         return now;
       }
       if (!failure) {
+        // An earlier one that still has to leave had the same place.
+        this.store.run(
+          'DELETE FROM garbage WHERE account=? AND path=?',
+          a.id,
+          this.place(a, r.chat, relative),
+        );
         fs.renameSync(tmp, final);
         updated.media!.file = relative;
         updated.media!.size = total;
@@ -702,6 +720,8 @@ export class Mirror {
         pause ? 'pending' : failure instanceof Gone ? 'gone' : 'failed',
       );
       if (pause) this.postpone(r, r.tries + (r.tries < 0 ? -1 : 1), Date.now() + pause);
+      // A person wanted this one, also when it is asked for again.
+      else if (r.tries < 0) this.postpone(r, -1, 0);
       else this.settled(r);
       if (failure instanceof Gone && failure.others)
         this.store.run('UPDATE attempts SET after=0 WHERE account=?', a.id);

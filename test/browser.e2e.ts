@@ -2029,6 +2029,77 @@ test('a person chooses what chats keep, and what is here only leaves when they s
   await bubbles.getByText('Removed from this archive.').waitFor();
   assert.deepEqual(errors, []);
 });
+test('a choice names whom it reaches, and what is not here says why', async (t) => {
+  const { page, card, click, bubbles, box, dialog, toast, chats, hooks, sessions, store, api, errors } =
+    await open(t);
+  const keep = async (args: object) => {
+    const all = { account: 'personal', ...args };
+    const { confirmation } = (await api.call('owner', 'chats.keep', all)) as { confirmation: string | null };
+    if (confirmation) await api.call('owner', 'chats.keep', { ...all, confirmation });
+  };
+  const option = (name: string) => dialog.getByRole('button', { name: new RegExp('^' + name) });
+  const line = (name: string) => dialog.locator('.mark').filter({ hasText: name });
+  // Every file of the direct chats is with Maya, who keeps them.
+  await keep({ chat: 'room-3', keep: 'everything' });
+  await keep({ kind: 'direct', keep: 'text' });
+  await card('personal').getByText('Manage').click();
+  await click('What to keep');
+  await option('Direct chats').click();
+  await dialog.getByText('Chats with a choice of their own keep it.').waitFor();
+  assert.equal(await dialog.getByText('Delete the files that are here').count(), 0);
+  await click('Back');
+  // A search may hide a mark, and the choice still reaches it.
+  await line('Alex Kim').getByRole('checkbox').check();
+  await dialog.getByLabel('Search').fill('maya');
+  await line('Alex Kim').waitFor({ state: 'detached' });
+  await line('Maya Chen').getByRole('checkbox').check();
+  await click('Choose for 2 chats');
+  const both = dialog.getByText('Alex Kim, Maya Chen');
+  await both.waitFor();
+  await option('Nothing').click();
+  await dialog.getByText('Stop saving new messages?').waitFor();
+  await both.waitFor();
+  await click('Close');
+  // Without any chat, nobody searched for a name yet.
+  await sessions.connect(store.add('empty', 'telegram', undefined, 30, 0));
+  await card('empty').getByText('Manage').click();
+  await click('What to keep');
+  await dialog.getByText('No conversations yet.').waitFor();
+  await dialog.getByLabel('Search').fill('maya');
+  await dialog.getByText('Nobody with this name.').waitFor();
+  await click('Close');
+
+  await keep({ kind: 'group', keep: 'text' });
+  const chat = { id: 'room-0', name: 'Project team', kind: 'group' };
+  const media = { name: 'trailer.mp4', mime: 'video/mp4', size: 68 };
+  await hooks.personal!.receive(incoming('trailer', '', { chat, media, pointer: 'fake' }));
+  await chats('personal', 'Project team');
+  const trailer = bubbles.filter({ hasText: 'trailer.mp4' });
+  await trailer.getByText('Not downloaded, as chosen.').waitFor();
+  hooks.personal!.deleted('room-0', ['trailer']);
+  await trailer.getByText('Not downloaded before the message was deleted.').waitFor();
+  // Somebody of whom nothing was ever saved also has a choice.
+  await keep({ kind: 'direct', keep: 'nothing' });
+  await click('New message');
+  await dialog.getByLabel('To').fill('@example');
+  await click('Continue');
+  await page.locator('.thread-head').getByText('New contact').waitFor();
+  await box.fill('Hello');
+  await click('Send');
+  await click('Send message');
+  await toast.getByText('Sent. This conversation does not keep a copy here.').waitFor();
+  await page.locator('.recipient').click();
+  await dialog.getByRole('button', { name: 'Nothing', exact: true }).click();
+  await option('Everything').click();
+  await dialog.getByRole('button', { name: 'Everything', exact: true }).waitFor();
+  const own =
+    "SELECT keep FROM keeping WHERE account='personal' AND scope NOT IN ('direct','group','room-3')";
+  assert.deepEqual(
+    store.all<{ keep: string }>(own).map((r) => r.keep),
+    ['everything'],
+  );
+  assert.deepEqual(errors, []);
+});
 test('a slow answer about what to keep never opens anything over what the person does next', async (t) => {
   const { page, card, click, dialog, toast, hooks, sessions, store, api, fits, contact } = await open(
     t,

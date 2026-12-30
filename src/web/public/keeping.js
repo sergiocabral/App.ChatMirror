@@ -43,6 +43,12 @@ const about = (name, ...lines) =>
     el('strong', '', name),
     ...lines.filter(Boolean).map((line) => el('span', 'muted', line)),
   );
+// Whom a title that only counts them is about. A search may have hidden some of the marks.
+function names(rows, most = 6) {
+  const more = rows.length - most;
+  const first = rows.slice(0, most).map((r) => r.label);
+  return rows.length > 1 && first.join(', ') + (more > 0 ? ' and ' + plural(more, 'other') : '');
+}
 // What these have in common, if anything.
 const same = (values) => (new Set(values).size === 1 ? values[0] : undefined);
 
@@ -51,6 +57,7 @@ function choose({ key, provider }, { rows, type }, types, saved) {
   const args = { account: key, ...(type ? { kind: type.kind } : { chat: rows.map((r) => r.id) }) },
     all = type ? [type] : rows;
   const title = type ? kinds[type.kind][1] : rows.length > 1 ? plural(rows.length, 'chat') : rows[0].label;
+  const who = names(all);
   const current = same(all.map((r) => (type || r.own ? r.keep : 'default')));
   const its = types.find((t) => t.kind === same(all.map((r) => r.kind)));
   const choices = [
@@ -95,7 +102,7 @@ function choose({ key, provider }, { rows, type }, types, saved) {
     confirmAction(
       'Delete the files that are here?',
       stack(
-        about(title, plural(plan.files, 'file') + ' · ' + bytes(plan.bytes)),
+        about(title, who, plural(plan.files, 'file') + ' · ' + bytes(plan.bytes)),
         plan.again
           ? muted('The messages stay. You can download each file again while Telegram keeps it.')
           : hint('The messages stay, but WhatsApp does not send these files again.'),
@@ -117,7 +124,7 @@ function choose({ key, provider }, { rows, type }, types, saved) {
     if (!here()) return;
     confirmAction(
       'Stop saving new messages?',
-      stack(about(title), hint(v.warning)),
+      stack(about(title, who), hint(v.warning)),
       'Stop saving',
       async (still) =>
         done(await call('chats.keep', { ...args, keep, confirmation: v.confirmation }), still, 2),
@@ -126,8 +133,11 @@ function choose({ key, provider }, { rows, type }, types, saved) {
   modal(
     title,
     stack(
+      who && muted(who),
       type?.kind === 'supergroup' &&
-        muted('Telegram turns a group into a supergroup when it grows or becomes public.'),
+        muted(
+          'Telegram turns a group into a supergroup when it grows or becomes public. Then it follows this choice.',
+        ),
       ...choices.map(([keep, name, meaning]) => {
         const b = button('', (here) => pick(keep, here), 'choice kind');
         b.append(about(name, meaning));
@@ -138,7 +148,7 @@ function choose({ key, provider }, { rows, type }, types, saved) {
         return b;
       }),
       type && muted('Chats with a choice of their own keep it.'),
-      all.some((r) => r.keep !== 'everything' && r.files) &&
+      all.some((r) => r.keep !== 'everything' && (type ? r.following : r.files)) &&
         button('Delete the files that are here', (here) => ask(here, 2), 'danger-outline', 'trash'),
     ),
     { over: true, quiet: true },
@@ -147,7 +157,8 @@ function choose({ key, provider }, { rows, type }, types, saved) {
 // The choice for one conversation.
 export async function chooseFor(account, chat, saved, here) {
   const { types, rows } = await call('chats.usage', { account: account.key, chat });
-  if (here() && rows.length) choose(account, { rows }, types, saved);
+  if (!rows.length) throw Error('Nothing of this conversation is here yet.');
+  if (here()) choose(account, { rows }, types, saved);
 }
 // The choices of one account, by type and by chat.
 export function whatToKeep(account) {

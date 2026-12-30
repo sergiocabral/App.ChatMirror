@@ -217,7 +217,7 @@ test('another choice brings the files that were left out, and a chat follows its
   const groups = { kind: 'supergroup', keep: 'text', chats: 2, messages: 2, mine: 0 };
   assert.deepEqual(
     (await usage()).types.find((r) => r.kind === 'supergroup'),
-    { ...groups, files: 0, bytes: 0, missing: 2, missingBytes: 40 },
+    { ...groups, files: 0, bytes: 0, missing: 2, missingBytes: 40, following: 0 },
   );
   const one = await usage({ chat: team.id });
   assert.deepEqual([one.total, one.rows[0].label, one.rows[0].missing], [1, 'Project team', 1]);
@@ -301,12 +301,19 @@ test('a chat that keeps nothing saves no new message, and what it has still chan
   assert.deepEqual([back.changed, !!back.confirmation], [false, true]);
   await receive({ ...news, id: '-1010', name: 'Sports news' }, 'never');
   assert.equal(store.usage('demo').messages, 4);
-  const [sports] = (await usage({ query: 'sports' })).rows;
-  assert.deepEqual([sports.label, sports.keep, sports.messages], ['Sports news', 'nothing', 0]);
+  const listed = async (query: string) =>
+    (await usage({ query })).rows.map((r) => [r.label, r.keep, r.messages]);
+  assert.deepEqual(await listed('sports'), [['Sports news', 'nothing', 0]]);
+  // Nor does the first message to somebody new.
+  const { confirmation: sure } = await keep({ kind: 'direct', keep: 'nothing' });
+  await keep({ kind: 'direct', keep: 'nothing', confirmation: sure });
+  await call('messages.send', { target: '+12025550123', text: 'Hello', key: 'two' });
+  assert.deepEqual(await listed('contact'), [['New contact', 'nothing', 0]]);
+  assert.equal(store.usage('demo').messages, 4);
 });
 
 test('the files that are here leave with a confirmation, and only from chats that keep none', async (t) => {
-  const { m, store, hooks, file, call, keep, serve, fetch, states, account, tmp } = await fixture(t);
+  const { m, store, hooks, file, call, keep, serve, fetch, states, account, tmp, usage } = await fixture(t);
   serve(async () => ten());
   for (const [chat, id] of [
     [team, 'one'],
@@ -326,6 +333,9 @@ test('the files that are here leave with a confirmation, and only from chats tha
   await keep({ kind: 'supergroup', keep: 'text' });
   await keep({ chat: club.id, keep: 'everything' });
   assert.equal(files().length, 4);
+  // A cleanup of the type only reaches the chats that follow it.
+  const type = (await usage()).types.find((r) => r.kind === 'supergroup')!;
+  assert.deepEqual([type.files, type.following], [3, 2]);
   const plan = await release({ kind: 'supergroup' });
   assert.deepEqual([plan.chats, plan.files, plan.bytes, plan.deleted], [1, 2, 20, 0]);
   assert.equal(files().length, 4);
@@ -354,6 +364,75 @@ test('the files that are here leave with a confirmation, and only from chats tha
   assert.equal(files().length, 3);
 });
 
+test('a file that is asked for again stays, also while the earlier one still has to leave', async (t) => {
+  const { m, store, file, call, keep, serve, fetch, states, account, tmp } = await fixture(t);
+  serve(async () => ten());
+  for (const [chat, id] of [
+    [team, 'one'],
+    [team, 'two'],
+    [club, 'three'],
+  ] as const) {
+    await file(chat, id);
+    await fetch();
+  }
+  await keep({ kind: 'supergroup', keep: 'text' });
+  // The program stops before the files leave.
+  const interrupted = async () => {
+    const stop = t.mock.method(m, 'flushAll', async () => {});
+    const { confirmation } = await call<Released>('attachments.release');
+    await call('attachments.release', { confirmation });
+    stop.mock.restore();
+  };
+  await interrupted();
+  const files = () =>
+    fs.readdirSync(path.join(tmp, 'mirror'), { recursive: true }).filter((f) => String(f).endsWith('.txt'));
+  assert.deepEqual([files().length, store.all('SELECT * FROM garbage').length], [3, 3]);
+  await call('attachments.retry', { chat: team.id, message: 'one' });
+  await fetch();
+  // Somebody removed a whole folder in the meantime.
+  fs.rmSync(m.dir(account(), club.id), { recursive: true });
+  await m.flushAll(account());
+  assert.equal(files().length, 1);
+  assert.deepEqual(store.all('SELECT * FROM garbage'), []);
+  assert.deepEqual(states(), { one: '', two: 'skipped', three: 'skipped' });
+  assert.ok(await call('attachments.download', { chat: team.id, message: 'one' }));
+  // The folder may also go away before the files leave, and come back when nobody remembers that they had to.
+  await interrupted();
+  const [here, away] = ['mirror', 'away'].map((name) => path.join(tmp, name));
+  fs.renameSync(here, away);
+  m.detach(account());
+  fs.renameSync(away, here);
+  m.reindex(account());
+  await m.flushAll(account());
+  assert.deepEqual(
+    [files().length, m.message(account(), team.id, 'one').media!.file !== undefined],
+    [1, true],
+  );
+});
+
+test('many files leave in steps, and each one is seen again before it goes', async (t) => {
+  const { m, store, hooks, receive, call, keep, account } = await fixture(t);
+  const ids = Array.from({ length: 1000 }, (_, i) => String(i).padStart(4, '0'));
+  for (const id of ids) await receive(id < '0900' ? team : club, id);
+  store.run(
+    `UPDATE messages SET bytes=10,data=json_set(data,'$.media',json_object('name','a','mime','','file','attachments/'||id,'size',10))`,
+  );
+  await keep({ kind: 'supergroup', keep: 'text' });
+  const { confirmation, files } = await call<Released>('attachments.release');
+  assert.equal(files, 1000);
+  const running = call<Released>('attachments.release', { confirmation });
+  const left = () => store.one<{ n: number }>('SELECT count(*) n FROM messages WHERE bytes>0')!.n;
+  await until(() => left() < 1000);
+  assert.ok(left() > 500);
+  // The rest of the program goes on in the meantime.
+  hooks().react(team.id, '0899', { type: 'actor', actor: { id: '7' }, emoji: '👍', observedAt: Date.now() });
+  await keep({ chat: club.id, keep: 'everything' });
+  assert.equal((await running).deleted, 900);
+  assert.equal(left(), 100);
+  const last = m.message(account(), team.id, '0899') as any;
+  assert.deepEqual([last.media!.file, last.reactions[0].emoji], [undefined, '👍']);
+});
+
 test('a cleanup reviewed before a choice has to be reviewed again', async (t) => {
   const { file, call, keep } = await fixture(t);
   await file(team, 'old', { at: Date.now() - 40 * dayMs });
@@ -368,12 +447,14 @@ test('a cleanup reviewed before a choice has to be reviewed again', async (t) =>
 test('the queue follows the choices again after a version that ignored them', async (t) => {
   const { store, sessions, file, call, keep, states } = await fixture(t);
   await keep({ kind: 'supergroup', keep: 'text' });
-  for (const id of ['one', 'asked']) await file(team, id);
+  for (const id of ['one', 'two', 'asked']) await file(team, id);
   await file(maya, 'photo');
   await call('attachments.retry', { chat: team.id, message: 'asked' });
-  store.run("UPDATE messages SET download='pending' WHERE id='one'");
+  store.run(
+    "UPDATE messages SET download=CASE id WHEN 'one' THEN 'pending' ELSE 'failed' END WHERE id IN ('one','two')",
+  );
   sessions.boot();
-  assert.deepEqual(states(), { one: 'skipped', asked: 'pending', photo: 'pending' });
+  assert.deepEqual(states(), { one: 'skipped', two: 'skipped', asked: 'pending', photo: 'pending' });
 });
 
 test('without its folder, only the files that are kept are asked for again', async (t) => {
@@ -433,6 +514,17 @@ test('a file that a person asked for keeps its place after a failure, also acros
   assert.deepEqual([states().one, m.message(account(), team.id, 'one').media!.error], ['failed', 'Refused.']);
   sessions.boot();
   assert.equal(states().one, 'failed');
+  // Asking for everything again includes it, and it is still the one that a person wants, without any wait.
+  serve(async () => {
+    throw Error('offline');
+  });
+  for (let i = 0; i < 2; i++) {
+    await call('sync.resume');
+    realign(store, account());
+    assert.deepEqual(states(), { one: 'pending', photo: 'pending' });
+    await fetch();
+    assert.deepEqual([asked.at(-1), tried.at(-1)], ['one', -1]);
+  }
 });
 
 test('a file from WhatsApp that leaves does not come back, and its name stays', async (t) => {
