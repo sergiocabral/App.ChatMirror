@@ -833,6 +833,7 @@ test('a slow or refused reaction never touches what the person does next', async
   await pick('❤️');
   await emoji('🙏').dispatchEvent('click');
   assert.equal(await box.getAttribute('aria-busy'), 'true');
+  await page.waitForTimeout(100);
   assert.deepEqual(sent, ['m54 ❤️']);
   // The person closes it, and writes to someone else. The button was made again meanwhile.
   await page.keyboard.press('Escape');
