@@ -265,17 +265,26 @@ test('what to keep of a person follows to the other address, and the files with 
   const media = { name: 'photo.jpg', mime: 'image/jpeg', size: 10 };
   m.ingest(a, { ...msg(phone, 'left'), media, pointer: 'fake' });
   m.ingest(a, { ...msg(lid, 'waits'), media, pointer: 'fake' });
+  m.ingest(a, { ...msg(phone, 'asked'), media, pointer: 'fake' });
   choose(s, a, plan(s, a, { chats: [phone], allowed: [phone] }, 'text'));
   assert.equal(m.row(a, lid, 'waits')!.download, 'pending');
+  // A person asked for one of them, and another one was tried under both addresses.
+  new Sessions(s).refetch(a, phone, 'asked');
+  for (const chat of [phone, lid]) s.run("INSERT INTO attempts VALUES(?,?,'waits',1,0)", account, chat);
   m.flush(a, -1);
   assert.ok(consolidate(s, a, consolidate(s, a).confirmation).applied);
   assert.deepEqual(
-    ['left', 'waits'].map((id) => m.row(a, lid, id)!.download),
-    ['skipped', 'skipped'],
+    ['left', 'waits', 'asked'].map((id) => m.row(a, lid, id)!.download),
+    ['skipped', 'skipped', 'pending'],
+  );
+  assert.deepEqual(
+    s.all<{ chat: string }>('SELECT chat FROM attempts').map((r) => r.chat),
+    [lid],
   );
   assert.equal(m.keeps(a, { id: lid }), 'text');
 });
-test('while a person still has two conversations, one choice is for both', async (t) => {
+// Messages that come as they do from WhatsApp, and choices as a person makes them.
+function live(t: test.TestContext) {
   const { s, m, a } = fixture(t);
   const sessions = new Sessions(s),
     api = new Api(sessions);
@@ -289,9 +298,9 @@ test('while a person still has two conversations, one choice is for both', async
     sessions.arrivals.keep(a, a.identity, items);
     sessions.arrivals.apply(a, new Reactions(m), 50);
   };
-  const message = (chat: string, id: string): Arrival => ({
+  const message = (chat: string, id: string, more: Partial<Message> = {}): Arrival => ({
     type: 'message',
-    message: msg(chat, id),
+    message: { ...msg(chat, id), ...more },
     history: false,
   });
   const saved = () => s.all<{ id: string }>('SELECT id FROM messages ORDER BY id').map((r) => r.id);
@@ -299,6 +308,18 @@ test('while a person still has two conversations, one choice is for both', async
     s
       .all<{ scope: string; keep: string }>('SELECT scope,keep FROM keeping ORDER BY scope')
       .map((r) => [r.scope, r.keep]);
+  // The provider tells that a number and a linked ID are of the same person.
+  const learn = (phone: string, lid: string) => {
+    const keys = new DatabaseSync(path.join(sessionDir(account), 'auth.sqlite'));
+    keys.exec(
+      `INSERT INTO signal_keys VALUES('lid-mapping','${phone}','"${lid}"'),('lid-mapping','${lid}_reverse','"${phone}"')`,
+    );
+    keys.close();
+  };
+  return { s, m, a, keep, arrive, message, saved, choices, learn };
+}
+test('while a person still has two conversations, one choice is for both', async (t) => {
+  const { s, m, a, keep, arrive, message, saved, choices, learn } = live(t);
   // The person wrote from the number, and then from the other address.
   arrive(message(phone, '1'));
   await keep({ chat: phone, keep: 'everything' });
@@ -322,13 +343,6 @@ test('while a person still has two conversations, one choice is for both', async
   arrive(message(number, 'a'));
   await keep({ chat: number, keep: 'everything' });
   arrive(message('777@lid', 'b'));
-  const learn = (phone: string, lid: string) => {
-    const keys = new DatabaseSync(path.join(sessionDir(account), 'auth.sqlite'));
-    keys.exec(
-      `INSERT INTO signal_keys VALUES('lid-mapping','${phone}','"${lid}"'),('lid-mapping','${lid}_reverse','"${phone}"')`,
-    );
-    keys.close();
-  };
   learn('12025550177', '777');
   arrive(message('777@lid', 'c'));
   assert.deepEqual(saved(), ['1', '2', '3', 'c']);
@@ -366,6 +380,36 @@ test('while a person still has two conversations, one choice is for both', async
     ['direct', 'nothing'],
   ]);
   assert.deepEqual(saved(), ['1', '2', '3', '9', 'c', 'f', 'h']);
+});
+test('two conversations that turn out to be of one person only share what keeps more', async (t) => {
+  const { m, a, keep, arrive, message, choices, learn } = live(t);
+  const file = (chat: string, id: string) =>
+    message(chat, id, { media: { name: id + '.jpg', mime: 'image/jpeg', size: 10 }, pointer: 'fake' });
+  const state = (chat: string, id: string) => m.row(a, chat, id)?.download;
+  const [first, second] = ['12025550177@s.whatsapp.net', '12025550178@s.whatsapp.net'];
+  // What was left out under the other address enters the queue at once.
+  await keep({ kind: 'direct', keep: 'text' });
+  arrive(message(first, 'a'), file('777@lid', 'b'));
+  await keep({ chat: first, keep: 'everything' });
+  assert.equal(state('777@lid', 'b'), 'skipped');
+  learn('12025550177', '777');
+  arrive(message('777@lid', 'c'));
+  assert.equal(state('777@lid', 'b'), 'pending');
+  await keep({ chat: first, keep: 'default' });
+  await keep({ kind: 'direct', keep: 'default' });
+  assert.deepEqual(choices(), []);
+  // A number may have a new owner, and what they write would be lost.
+  arrive(message(second, 'd'));
+  await keep({ chat: second, keep: 'nothing' });
+  learn('12025550178', '888');
+  arrive(file('888@lid', 'e'));
+  assert.equal(state('888@lid', 'e'), 'pending');
+  await keep({ chat: second, keep: 'text' });
+  assert.equal(state('888@lid', 'e'), 'skipped');
+  assert.deepEqual(choices(), [
+    [second, 'text'],
+    ['888@lid', 'text'],
+  ]);
 });
 test('local maintenance locks out concurrent sync and confirmation survives a process restart', async (t) => {
   const { s, m, a } = fixture(t);

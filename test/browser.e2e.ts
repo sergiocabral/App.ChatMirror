@@ -2076,8 +2076,13 @@ test('a choice names whom it reaches, and what is not here says why', async (t) 
   await chats('personal', 'Project team');
   const trailer = bubbles.filter({ hasText: 'trailer.mp4' });
   await trailer.getByText('Not downloaded, as chosen.').waitFor();
+  // Even if only the phone had it, nobody can ask for it anymore.
+  store.run(
+    "UPDATE messages SET data=json_set(data,'$.media.error','waiting for the phone') WHERE id='trailer'",
+  );
   hooks.personal!.deleted('room-0', ['trailer']);
   await trailer.getByText('Not downloaded before the message was deleted.').waitFor();
+  assert.equal(await trailer.getByRole('button', { name: /Download|Ask now/ }).count(), 0);
   // Somebody of whom nothing was ever saved also has a choice.
   await keep({ kind: 'direct', keep: 'nothing' });
   await click('New message');

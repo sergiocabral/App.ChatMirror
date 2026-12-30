@@ -160,9 +160,11 @@ test('a choice to keep nothing ends the questions about a chat, and another one 
   const { server, sessions, account, clients, saved } = await whatsapp(t);
   const { chats, messages } = past('m', 330);
   for (const [i, message] of messages.entries()) message.messageTimestamp = now() - (i + 1) * 7200;
+  // Another one waits for its turn.
+  const other = past('other-', 2, Date.now() - 3 * dayMs, bruno);
   const api = new Api(sessions);
   const keep = async (keep: string) => {
-    const args = { account: 'demo', chat: people[0].lid + '@lid', keep };
+    const args = { account: 'demo', chat: [chats[0].id, other.chats[0].id], keep };
     const { confirmation } = (await api.call('owner', 'chats.keep', args)) as { confirmation: string };
     if (confirmation) await api.call('owner', 'chats.keep', { ...args, confirmation });
   };
@@ -172,15 +174,16 @@ test('a choice to keep nothing ends the questions about a chat, and another one 
     return { messages: messages.slice(from, from + 50) };
   };
   await sessions.connect(account());
+  server.history(clients[0].socket!, other);
   server.history(clients[0].socket!, { chats, messages: messages.slice(0, 20) });
   await until(() => sessions.status(account()).syncing);
   await until(() => !sessions.status(account()).syncing);
-  assert.deepEqual([server.asked.length, saved().length], [2, 70]);
+  assert.deepEqual([server.asked.length, saved().length], [2, 72]);
   await keep('default');
   sessions.tick();
   await until(() => sessions.status(account()).syncing);
   await until(() => !sessions.status(account()).syncing);
-  assert.equal(saved().length, 330);
+  assert.equal(saved().length, 332);
 });
 
 test('a conversation that takes the phone too long does not end there', async (t) => {

@@ -102,7 +102,7 @@ function media(account, m) {
         },
         'text-btn',
       );
-    return stack(line, row(muted(missing(m)), !file.removed && asks && ask(asks)));
+    return stack(line, row(muted(missing(m)), !file.removed && !m.deleted && asks && ask(asks)));
   }
   line.append(tool('Download ' + file.name, 'download', save));
   if (!viewable.test(file.mime)) return line;

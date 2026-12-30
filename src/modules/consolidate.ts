@@ -117,6 +117,9 @@ function stage(s: Store, a: Account, changes: Batch[], oldBytes: number) {
         for (const p of pages) s.run('INSERT INTO pages VALUES(?,?,?,1,?)', a.id, chat.id, p.day, p.size);
         migrateReceipts(s, a, pair);
         migrateChoice(s, a, pair);
+        // Also what a person asked for, or when to try again.
+        s.run('UPDATE OR IGNORE attempts SET chat=? WHERE account=? AND chat=?', chat.id, a.id, pair.phone);
+        s.run('DELETE FROM attempts WHERE account=? AND chat=?', a.id, pair.phone);
       }
       align(
         s,

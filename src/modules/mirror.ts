@@ -227,10 +227,12 @@ export class Mirror {
       if (same && v.media && (!old.media || refresh) && !old.deleted && !v.deleted) {
         const updated = record(this.row(a, v.chat.id, v.id)!);
         if (!this.cut(a, v.chat.id, 'media', before.at)) {
-          const wanted = before.download === 'pending' || this.keeps(a, v.chat) === 'everything';
+          const asked = this.asked(before),
+            wanted = asked || before.download === 'pending' || this.keeps(a, v.chat) === 'everything';
           updated.media = wanted ? v.media : { ...v.media, error: leftOut };
           this.save(a, updated, pointer || null, wanted ? 'pending' : 'skipped', 0);
-          this.settled(before);
+          if (asked) this.postpone(before, -1, 0);
+          else this.settled(before);
         }
       }
       return;
@@ -567,6 +569,15 @@ export class Mirror {
       this.store.run('UPDATE accounts SET active=0 WHERE id=?', a.id);
     });
   }
+  // What a person asked for counts below zero, so it goes on being wanted after a failure.
+  private asked(r: Row) {
+    return !!this.store.one(
+      'SELECT 1 FROM attempts WHERE account=? AND chat=? AND id=? AND tries<0',
+      r.account,
+      r.chat,
+      r.id,
+    );
+  }
   private settled(r: Row) {
     this.store.run('DELETE FROM attempts WHERE account=? AND chat=? AND id=?', r.account, r.chat, r.id);
   }
@@ -610,7 +621,6 @@ export class Mirror {
     }
     const m = record(r),
       media = m.media!;
-    // What a person asked for counts below zero, so it goes on being wanted after a failure.
     const failed = r.tries < 0 ? -1 - r.tries : r.tries;
     const dir = this.dir(a, r.chat);
     directory(within(dir, 'attachments'));

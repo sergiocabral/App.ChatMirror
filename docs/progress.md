@@ -84,7 +84,7 @@
 - A chat that keeps only text shows the name and size of each file, and one comes when a person asks for it. The files that nobody asked for leave the queue, and another choice brings them back.
 - Of a chat that keeps nothing, no new message is saved. After another choice, the Telegram import reads what arrived in the meantime. WhatsApp cannot repeat it, and every screen warns before.
 - Added `chats.usage`, `chats.keep` and `attachments.release` to the terminal, CLI, RPC, MCP and web interface, under the existing permissions. The page and the menu show where the space goes, the largest first, and offer to delete the files that a chat no longer keeps.
-- The choice follows a person from the phone address to the linked ID, also while the archive has one conversation for each, and an account to its new name. After a version that ignores it, the queue follows the choice again.
+- The choice follows a person from the phone address to the linked ID, and an account to its new name. While the archive has one conversation for each address, a choice is for both. After a version that ignores it, the queue follows the choice again.
 - Many files leave the disk in small steps. Before, deleting thousands of them at once stopped the whole program for some seconds. A file that is asked for again in the meantime stays.
 - A file that a person asked for goes on being wanted after **Resume**, and a message that was deleted before its file came says so.
 - The new table is ignored by earlier versions, so an update can be undone. Tested with fake providers, a synthetic Telegram server and Chromium at desktop and phone sizes, including slow answers and keyboard use.

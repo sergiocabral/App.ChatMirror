@@ -11,7 +11,8 @@ import {
   type Sent,
 } from '../core/model.ts';
 import { asChat, inOrder, record, type Mirror, type Row } from './mirror.ts';
-import { canonical, displayName, named, relate } from './addresses.ts';
+import { canonical, displayName, named } from './addresses.ts';
+import { relate } from './keeping.ts';
 import { browseChats } from './browse.ts';
 import { Transfers } from './transfer.ts';
 import type { Sessions } from '../core/sessions.ts';

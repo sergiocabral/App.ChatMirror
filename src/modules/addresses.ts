@@ -128,7 +128,7 @@ export function linked(a: Account, ids: Iterable<string>) {
   return found;
 }
 
-const granted = (a: Account, ids: string[]) =>
+export const granted = (a: Account, ids: string[]) =>
   profiles().some((name) => allowedChats(access(name), a.id)?.some((id) => ids.includes(id)));
 // Messages, cleanup boundaries or a restricted grant under this address. Those need a preview.
 function occupied(s: Store, a: Account, ids: string[]) {
@@ -182,35 +182,6 @@ export function observe(s: Store, a: Account, one: string, other: string) {
     migrateReceipts(s, a, pair);
     migrateChoice(s, a, pair);
   });
-}
-// Bind the addresses that the provider already knows. A problem here never holds a message back.
-export function relate(s: Store, a: Account, ids: Iterable<string>) {
-  const links = linked(a, ids);
-  for (const [one, other] of links)
-    try {
-      observe(s, a, one, other);
-      shareChoice(s, a, [one, other]);
-    } catch {
-      // Without a readable profile there is no telling who could see the result. Keep them apart.
-    }
-  return links;
-}
-// Until somebody joins the two conversations of a person, they keep the same.
-function shareChoice(s: Store, a: Account, ids: string[]) {
-  const found = s.all<{ scope: string; keep: string }>(
-    'SELECT scope,keep FROM keeping WHERE account=? AND scope IN (?,?)',
-    a.id,
-    ...ids,
-  );
-  const [one, other] = ids.map((id) => canonical(s, a, id));
-  if (found.length !== 1 || one === other || granted(a, ids)) return;
-  const [{ scope, keep }] = found;
-  s.run(
-    'INSERT INTO keeping VALUES(?,?,?)',
-    a.id,
-    ids.find((id) => id !== scope)!,
-    keep,
-  );
 }
 // What to keep of a person follows the person. A choice for the LID prevails.
 export function migrateChoice(s: Store, a: Account, { phone, lid }: Pair) {

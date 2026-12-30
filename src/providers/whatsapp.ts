@@ -642,9 +642,9 @@ export class WhatsApp implements Client {
       if (oldest.chat.id.endsWith('@newsletter')) continue;
       let from = key(oldest),
         at = oldest.at;
-      while (at > since) {
+      // The person may no longer want this past. It stays open, for the day when they do.
+      while (at > since && this.hooks.wanted(oldest.chat.id)) {
         const page = await this.insist(from, at);
-        // The person may no longer want this past. It stays open, for the day when they do.
         if (!this.hooks.wanted(oldest.chat.id)) break;
         const chat = page?.chats.find((c) => c.id === from.remoteJid) ?? page?.chats[0];
         const next = page?.messages

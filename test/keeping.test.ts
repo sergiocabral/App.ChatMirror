@@ -557,7 +557,7 @@ test('a file from WhatsApp that leaves does not come back, and its name stays', 
 });
 
 test('a file left out gets a new address without entering the queue', async (t) => {
-  const { m, file, call, keep, states, account } = await fixture(t, 'whatsapp');
+  const { m, store, file, call, keep, serve, fetch, states, account } = await fixture(t, 'whatsapp');
   const group = { id: '12025550123-1@g.us', name: 'Project team', kind: 'group' };
   const at = Date.now() - 5000;
   await keep({ kind: 'group', keep: 'text' });
@@ -566,9 +566,18 @@ test('a file left out gets a new address without entering the queue', async (t) 
   assert.deepEqual(states(), { one: 'skipped' });
   assert.equal(m.message(account(), group.id, 'one').pointer, 'newer');
   assert.equal(m.message(account(), group.id, 'one').media!.error, 'not downloaded');
-  // One that a person asked for stays in the queue.
+  // One that a person asked for stays in the queue, also after it was given up.
   await call('attachments.retry', { chat: group.id, message: 'one' });
   await file(group, 'one', { at, pointer: 'newest' });
+  realign(store, account());
+  assert.deepEqual(states(), { one: 'pending' });
+  serve(async () => {
+    throw new PublicError('Refused.');
+  });
+  await fetch();
+  assert.deepEqual(states(), { one: 'failed' });
+  await file(group, 'one', { at, pointer: 'the last one' });
+  realign(store, account());
   assert.deepEqual(states(), { one: 'pending' });
   await file(group, 'two', { at: at + 1, pointer: undefined });
   await call('attachments.retry', { chat: group.id, message: 'two' });

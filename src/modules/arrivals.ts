@@ -1,5 +1,6 @@
 import type { Account, Chat, Message, ReactionChange, RecordData } from '../core/model.ts';
-import { canonical, direct, relate } from './addresses.ts';
+import { canonical, direct } from './addresses.ts';
+import { relate } from './keeping.ts';
 import { record, type Mirror } from './mirror.ts';
 
 // Who made a change, by every address that WhatsApp gives. Nobody checked yet whether this person may.

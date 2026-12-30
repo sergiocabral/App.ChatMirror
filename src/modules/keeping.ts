@@ -1,6 +1,6 @@
 import { check, providerNames, type Account, type Provider } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
-import { canonical, linked } from './addresses.ts';
+import { canonical, granted, linked, observe } from './addresses.ts';
 
 // What a chat keeps from now on. Without files, their names and sizes stay, and a person may ask for each one.
 export const keeps = ['everything', 'text', 'nothing'] as const;
@@ -54,6 +54,36 @@ function people(s: Store, a: Account, chats: string[], allowed?: string[]) {
     if (canonical(s, a, one) !== canonical(s, a, other) && (!allowed || allowed.includes(other)))
       all.add(other);
   return all;
+}
+// Bind the addresses that the provider already knows. A problem here never holds a message back.
+export function relate(s: Store, a: Account, ids: Iterable<string>) {
+  const links = linked(a, ids);
+  for (const [one, other] of links)
+    try {
+      observe(s, a, one, other);
+      share(s, a, [one, other]);
+    } catch {
+      // Without a readable profile there is no telling who could see the result. Keep them apart.
+    }
+  return links;
+}
+// The provider may only tell later that two conversations are of one person. A choice for one of them then reaches
+// the other where it keeps more. One that keeps less waits for a person: the number may have a new owner.
+function share(s: Store, a: Account, ids: string[]) {
+  const found = s.all<{ scope: string; keep: Keep }>(
+    'SELECT scope,keep FROM keeping WHERE account=? AND scope IN (?,?)',
+    a.id,
+    ...ids,
+  );
+  if (found.length !== 1) return;
+  const [{ scope, keep }] = found,
+    other = ids.find((id) => id !== scope)!;
+  const more = keeps.indexOf(keep) < keeps.indexOf(keepOf(s, a, other));
+  if (!more || canonical(s, a, scope) === canonical(s, a, other) || granted(a, ids)) return;
+  s.tx(() => {
+    s.run('INSERT INTO keeping VALUES(?,?,?)', a.id, other, keep);
+    align(s, a, [other]);
+  });
 }
 // The known chats in this scope, or all of them.
 export function within(s: Store, a: Account, { chats, kind, allowed }: Scope) {

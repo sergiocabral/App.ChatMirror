@@ -65,6 +65,7 @@ chatmirror attachments retry --account personal-tg --chat 12345 --message 42
 ```
 
 - The types are `direct`, `group`, `supergroup` and `channel`. Telegram turns a group into a supergroup when it grows or becomes public. For ChatMirror the supergroup is a new chat, which follows the choice for its type. WhatsApp has no supergroups. An inbox is always copied whole.
+- A person on WhatsApp may have two conversations here, one for the phone address and one for the linked ID, until somebody [joins them](#consolidate-whatsapp-direct-chats). A choice is for both when WhatsApp has told that they belong together. If it tells later, only a choice that keeps more reaches the other one, because a number may have a new owner.
 - `chats usage` shows the space of each type and of each chat, the largest first, with how many messages are yours. `missing` counts the files that are not here but may still come.
 - With `text`, files leave the queue and count as `skipped`, except the ones that you asked for one by one. After `everything` they enter it again, but WhatsApp only keeps files for some weeks.
 - With `nothing`, the first call only answers with a warning and a confirmation. After another choice, ChatMirror reads on Telegram what arrived in the meantime. WhatsApp sends each message once, so those are lost. A message that you send to such a chat keeps no copy here. If a device cannot open it and asks WhatsApp for it again, ChatMirror may no longer have it to send.
