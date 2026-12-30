@@ -11,7 +11,8 @@ import {
   type Sent,
 } from '../core/model.ts';
 import { asChat, inOrder, record, type Mirror, type Row } from './mirror.ts';
-import { canonical, displayName, named, relate } from './addresses.ts';
+import { canonical, displayName, named } from './addresses.ts';
+import { relate } from './keeping.ts';
 import { browseChats } from './browse.ts';
 import { Transfers } from './transfer.ts';
 import type { Sessions } from '../core/sessions.ts';
@@ -42,12 +43,13 @@ function finish(m: Mirror, a: Account, request: string, status: string, result: 
 function accept(m: Mirror, a: Account, request: string, sent: Sent) {
   const { store } = m;
   return store.tx(() => {
-    const kept = !sent.temporary && store.account(a.id).active !== -1;
+    let kept = !sent.temporary && store.account(a.id).active !== -1;
     try {
       // Sending to a new person is when WhatsApp tells the other address, which their answer uses.
       relate(store, a, [sent.chat.id]);
       // Use the very same ingestion path as an incoming event. Echoes deduplicate on the provider ID.
       if (kept) m.ingest(a, sent);
+      kept &&= m.keeps(a, sent.chat) !== 'nothing';
     } catch {
       m.gap(a, 'An accepted message is missing locally. Resume history.');
     }

@@ -1,5 +1,4 @@
 import {
-  attempt,
   back,
   button,
   call,
@@ -7,11 +6,10 @@ import {
   confirmAction,
   el,
   field,
+  finder,
   input,
   modal,
   muted,
-  others,
-  pieces,
   row,
   space,
   stack,
@@ -29,45 +27,20 @@ const rights = {
 // A list of chats found by name. Each one becomes what `make` returns. The chosen ones come first, also those
 // that no longer exist.
 function chatFinder(account, make, chosen = new Set()) {
-  const search = input('search', 'Search by name or number'),
-    list = el('div', 'chat-list');
-  let turn = 0,
-    timer;
-  async function look() {
-    const mine = ++turn,
-      query = search.value.trim();
+  return finder(async (query) => {
     const ids = query ? [] : [...chosen];
     const [first, { rows, total }] = await Promise.all([
       ids.length ? call('chats.names', { account, chats: ids }) : [],
       call('chats.browse', { account, view: 'all', limit: 50, ...(query && { query }) }),
     ]);
-    if (mine !== turn) return;
     first.sort((a, b) => a.gone - b.gone || a.label.localeCompare(b.label));
-    const all = [...first, ...rows.filter((r) => !ids.includes(r.id))];
-    pieces(
-      list,
-      all.length
-        ? [
-            ...all.map((r) => [
-              r.id,
-              r.label,
-              () => make({ ...r, label: r.label + (r.gone ? ' (gone)' : '') }),
-            ]),
-            others(rows.length, total),
-          ]
-        : [['none', 1, () => el('p', 'empty', 'Nobody with this name.')]],
-    );
-  }
-  search.oninput = () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => attempt(look), 250);
-  };
-  // Enter confirms the dialog, and this field only looks for names.
-  search.onkeydown = (e) => {
-    if (e.key === 'Enter') e.preventDefault();
-  };
-  void attempt(look);
-  return stack(field('Search', search), list);
+    const items = [...first, ...rows.filter((r) => !ids.includes(r.id))].map((r) => [
+      r.id,
+      r.label,
+      () => make({ ...r, label: r.label + (r.gone ? ' (gone)' : '') }),
+    ]);
+    return { items, shown: rows.length, total };
+  }).node;
 }
 // Choose one chat, or all of them.
 export function pickChat(account, chosen) {

@@ -355,8 +355,10 @@ export class Telegram implements Client {
       for (const d of list) {
         done.add(d.peer.id);
         const id = String(d.peer.id),
-          started = Date.now(),
-          past = this.hooks.past(id);
+          started = Date.now();
+        // Its past stays open, for the day when the person wants it again.
+        if (!this.hooks.wanted(id)) continue;
+        const past = this.hooks.past(id);
         // The last day comes again, with its edits and reactions.
         const known = past && past.since <= since;
         const from = known ? Math.max(since, past.until - dayMs) : since;
@@ -367,6 +369,7 @@ export class Telegram implements Client {
               if (this.closed) return;
               if (m.date.getTime() < from) break;
               if (!(await this.accept(m, true))) complete = false;
+              if (!this.hooks.wanted(id)) break;
             }
           if (complete) this.hooks.covered(id, known ? past.since : since, started);
         } catch (e) {

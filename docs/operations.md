@@ -23,7 +23,7 @@ The local database, media and sessions are sensitive. Use an encrypted disk and 
 
 ## Reading the terminal
 
-Each account has its own status block. **Enter** refreshes the snapshot without reconnecting. Connection, active history import, saved messages and attachment downloads are separate. The attachments line also counts the files that wait for the phone or for space and the ones that are no longer available. A history warning leaves by itself after an import that ends without problems.
+Each account has its own status block. **Enter** refreshes the snapshot without reconnecting. Connection, active history import, saved messages and attachment downloads are separate. The attachments line also counts the files that wait for the phone or for space, the ones that are no longer available and the ones [left out by choice](#what-to-keep). A history warning leaves by itself after an import that ends without problems.
 
 Use **S → account → H** to check the current UTC boundary and extend it. Enter **0** for all available history. Wait for connection and any running import before retrying. The new boundary persists across restarts.
 
@@ -44,6 +44,32 @@ Telegram may request a one-time login code and then the password previously set 
 - Files stop 256 MiB before either limit, or at nine tenths of a small quota, and messages go on without them. A file above 20 MiB also waits while the smaller ones still need the space. Whatever waits for space is tried again every hour and when the quota changes. Only when the messages no longer fit does the account pause. Use **D** to inspect, free space or adjust **C**, then **S → R**. **S → P** pauses without logging out. Failed attachments can be retried if the provider still offers them.
 - Without its mirror folder, for example when a disk is not mounted, an account stops with the status `folder missing` and starts no other archive in its place. What it already received stays in the database. The account goes on by itself when the folder returns. If the folder is gone for good, remove the login with **R** and `offline`, then connect again with **I**. The text comes back from the database, and **S → R** asks for the files again. WhatsApp files that had already been saved only come back from a backup of the folder. To give up the account instead, remove it a second time with `files`, which erases what the database still holds.
 - A lost connection is retried by itself and never touches the saved login. Only a login that the provider refuses waits for a person, as `login required`. Use **I** in the interactive menu or **Sign in** on the card of the account in the local web interface. A saved login that still works is used again. The menu asks for a new one only if it is refused, and the page asks before trying. The details of an email account typed on the page replace the saved ones only if they work. To switch from headless to the interactive menu, stop the process first and reopen `npm start` with the same private directory. Check your linked devices in the provider if authorization failed.
+
+## What to keep
+
+Every chat keeps its text and its files until you choose otherwise. A choice for one type of chat also covers the chats that begin later. A chat may have a choice of its own, which prevails. Use **C → account → K** in the menu, **Manage → What to keep** or the name of a conversation on the page, or the commands below.
+
+| Choice       | What is saved from now on                                                                                  |
+| ------------ | ---------------------------------------------------------------------------------------------------------- |
+| `everything` | Text and files.                                                                                            |
+| `text`       | Text, with the name and size of each file. A file comes only when you ask for it.                          |
+| `nothing`    | No new messages. Edits, deletions and reactions still reach the ones that are here, while ChatMirror runs. |
+| `default`    | A chat follows its type again. A type goes back to `everything`.                                           |
+
+```sh
+chatmirror chats usage --account personal-tg
+chatmirror chats keep --account personal-tg --kind channel --keep text
+chatmirror chats keep --account personal-tg --chat 12345 --keep everything
+chatmirror attachments release --account personal-tg --kind channel
+chatmirror attachments retry --account personal-tg --chat 12345 --message 42
+```
+
+- The types are `direct`, `group`, `supergroup` and `channel`. Telegram turns a group into a supergroup when it grows or becomes public. For ChatMirror the supergroup is a new chat, which follows the choice for its type. WhatsApp has no supergroups. An inbox is always copied whole.
+- A person on WhatsApp may have two conversations here, one for the phone address and one for the linked ID, until somebody [joins them](#consolidate-whatsapp-direct-chats). A choice is for both when WhatsApp has told that they belong together. If it tells later, only a choice that keeps more reaches the other one, because a number may have a new owner.
+- `chats usage` shows the space of each type and of each chat, the largest first, with how many messages are yours. `missing` counts the files that are not here but may still come.
+- With `text`, files leave the queue and count as `skipped`, except the ones that you asked for one by one. After `everything` they enter it again, but WhatsApp only keeps files for some weeks.
+- With `nothing`, the first call only answers with a warning and a confirmation. After another choice, ChatMirror reads on Telegram what arrived in the meantime. WhatsApp sends each message once, so those are lost. A message that you send to such a chat keeps no copy here. If a device cannot open it and asks WhatsApp for it again, ChatMirror may no longer have it to send.
+- What is already here stays. The menu and the page offer to delete the files, and `attachments release` does the same in two steps, like any [cleanup](#local-cleanup). It only reaches the chats that you name, and never one that keeps everything. Telegram may send a deleted file again, while the chat still has it. WhatsApp does not.
 
 ## Email inboxes
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { filePath, free } from '../src/core/disk.ts';
 import { Store } from '../src/core/store.ts';
-import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
+import { inOrder, Mirror, record, type Row } from '../src/modules/mirror.ts';
 import { Cleanup, cutoff } from '../src/modules/cleanup.ts';
 import {
   dayMs,
@@ -452,6 +452,79 @@ test('a large cleanup lets the rest of the program work', async (t) => {
     fs.readdirSync(m.dir(a, '1')).filter((name) => name.endsWith('.md')),
     [],
   );
+});
+
+test('many files leave in parts, so the rest of the program works', async (t) => {
+  const { a, m, msg, store } = setup(t);
+  m.ingest(a, msg);
+  await m.flushAll(a);
+  const folder = path.join(a.root, 'gone');
+  fs.mkdirSync(folder);
+  for (let n = 0; n < 400; n++) {
+    fs.writeFileSync(path.join(folder, n + '.txt'), 'x');
+    store.run('INSERT INTO garbage VALUES(?,?)', a.id, 'gone/' + n + '.txt');
+  }
+  const left: number[] = [];
+  let working = true;
+  const other = () => {
+    if (!working) return;
+    left.push(fs.readdirSync(folder).length);
+    setImmediate(other);
+  };
+  setImmediate(other);
+  await m.flushAll(a);
+  working = false;
+  assert.ok(left.filter((n) => n > 0 && n < 400).length > 3);
+  assert.deepEqual(fs.readdirSync(folder), []);
+  assert.deepEqual(store.all('SELECT * FROM garbage'), []);
+  // Very large ones take longer, so fewer leave in each step.
+  for (let n = 0; n < 60; n++) {
+    fs.writeFileSync(path.join(folder, n + '.txt'), 'x');
+    store.run('INSERT INTO garbage VALUES(?,?)', a.id, 'gone/' + n + '.txt');
+  }
+  const remove = fs.rmSync;
+  t.mock.method(fs, 'rmSync', (...args: Parameters<typeof remove>) => {
+    const end = Date.now() + 20;
+    while (Date.now() < end);
+    remove(...args);
+  });
+  m.flush(a);
+  assert.ok(fs.readdirSync(folder).length > 50);
+  t.mock.restoreAll();
+  await m.flushAll(a);
+  assert.deepEqual(fs.readdirSync(folder), []);
+});
+
+test('the folder of a sender leaves with the last email, however many leave together', async (t) => {
+  const { m, msg, store } = setup(t);
+  const inbox = store.add(
+    'inbox',
+    'email',
+    path.join(path.dirname(store.account('demo').root), 'inbox'),
+    0,
+    0,
+  );
+  m.verify(inbox, true);
+  for (let n = 0; n < 150; n++) {
+    const from = 'sender' + n + '@example.com';
+    const media = { name: 'a.pdf', mime: 'application/pdf', size: 1 };
+    m.ingest(inbox, {
+      ...msg,
+      id: '1.' + n,
+      chat: { id: from, name: 'Sender ' + (150 - n), kind: 'email' },
+      from,
+      media,
+    });
+    await m.fetchOne(inbox, { download: async () => Readable.from([Buffer.from('x')]) }, () => true);
+  }
+  await m.flushAll(inbox);
+  const folders = () => fs.readdirSync(inbox.root).filter((f) => !f.startsWith('.')).length;
+  assert.equal(folders(), 150);
+  store.tx(() => {
+    for (const r of store.all<Row>("SELECT * FROM messages WHERE account='inbox'")) m.drop(inbox, r);
+  });
+  await m.flushAll(inbox);
+  assert.equal(folders(), 0);
 });
 
 test('a deletion that names no chat never reaches a channel', (t) => {

@@ -1748,6 +1748,8 @@ test('account changes and local cleanup require a reviewed preview', async (t) =
   await dialog.getByLabel('studio').check();
   await click('All chats');
   await dialog.getByLabel('Search').fill('maya');
+  // Enter only looks for the name.
+  await dialog.getByLabel('Search').press('Enter');
   await dialog.getByLabel('Sam Rivera').waitFor({ state: 'detached' });
   await dialog.getByLabel('Maya Chen').check();
   await click('Done');
@@ -1856,6 +1858,356 @@ test('account changes and local cleanup require a reviewed preview', async (t) =
   assert.equal(store.usage('studio-two').messages, 58);
 });
 
+test('a person chooses what chats keep, and what is here only leaves when they say so', async (t) => {
+  const { page, card, click, contact, bubbles, box, dialog, toast, chats, hooks, sessions, store, errors } =
+    await open(t);
+  const files = (id: string) => ({
+    media: { name: id + '.png', mime: 'image/png', size: 68 },
+    pointer: 'fake',
+  });
+  const team = { id: 'room-0', name: 'Project team', kind: 'group' };
+  const states = () =>
+    Object.fromEntries(
+      store
+        .all<{ id: string; download: string }>(
+          "SELECT id,download FROM messages WHERE account='personal' AND id LIKE 'photo%'",
+        )
+        .map((r) => [r.id, r.download]),
+    );
+  const fetch = () => {
+    const a = store.account('personal');
+    return sessions.m.fetchOne(a, sessions.client(a), () => true);
+  };
+  await hooks.personal!.receive(incoming('photo-1', '', { ...files('one'), chat: team }));
+  await fetch();
+  assert.deepEqual(states(), { 'photo-1': '' });
+  const option = (name: string) => dialog.getByRole('button', { name: new RegExp('^' + name) });
+  const line = (name: string) => dialog.locator('.mark').filter({ hasText: name });
+  const manage = async (id: string) => {
+    await card(id).getByText('Manage').click();
+    await click('What to keep');
+    await line('Maya Chen').waitFor();
+  };
+  await manage('personal');
+  // The largest first, also when nothing of it is here.
+  assert.match(
+    (await dialog.locator('.mark').first().innerText()).replace(/\n/g, ' '),
+    /^(Maya Chen|Project team)/,
+  );
+  await option('Groups').click();
+  assert.equal(await option('Everything').getAttribute('aria-current'), 'true');
+  // Files that a chat keeps are not offered for deletion.
+  assert.equal(await dialog.getByText('Delete the files that are here').count(), 0);
+  await option('Text only').click();
+  await dialog.getByText('1 file · 68 B').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement!.textContent), 'Keep them');
+  await click('Keep them');
+  await option('Groups Text only').waitFor();
+  await line('Project team').getByText('Group · Text only').waitFor();
+  assert.deepEqual(states(), { 'photo-1': '' });
+  // Several at once. Giving up changes nothing, and what was marked stays.
+  assert.equal(await dialog.getByRole('button', { name: 'Choose', exact: true }).isDisabled(), true);
+  await line('Alex Kim').getByRole('checkbox').check();
+  await line('Sam Rivera').getByRole('checkbox').check();
+  await click('Choose for 2 chats');
+  assert.equal(await option('Like its type').getAttribute('aria-current'), 'true');
+  await option('Nothing').click();
+  await dialog.getByText(/will not be saved.*looks for them on Telegram/).waitFor();
+  // Enter is only for safe answers.
+  await page.keyboard.press('Enter');
+  await option('Like its type').waitFor();
+  assert.equal(store.all('SELECT * FROM keeping').length, 1);
+  await click('Back');
+  assert.equal(await line('Alex Kim').getByRole('checkbox').isChecked(), true);
+  await click('Choose for 2 chats');
+  await option('Nothing').click();
+  await page.waitForTimeout(600);
+  await click('Stop saving');
+  await line('Alex Kim').getByText('Direct chat · Nothing, chosen for this chat').waitFor();
+  assert.equal(await dialog.getByRole('checkbox', { checked: true }).count(), 0);
+  // The same once more, which changes no line.
+  await line('Alex Kim').getByRole('checkbox').check();
+  await click('Choose for 1 chat');
+  await option('Nothing').click();
+  await page.waitForTimeout(600);
+  await click('Stop saving');
+  await dialog.getByText('Mark one or more chats.').waitFor();
+  assert.equal(await dialog.getByRole('checkbox', { checked: true }).count(), 0);
+  // A search finds also who never wrote.
+  await dialog.getByLabel('Search').fill('sam');
+  await line('Maya Chen').waitFor({ state: 'detached' });
+  await dialog.getByLabel('Search').press('Enter');
+  await line('Sam Rivera').waitFor();
+  await click('Close');
+
+  // In the conversation, a file comes when a person asks for it.
+  await hooks.personal!.receive(incoming('photo-2', '', { ...files('two'), chat: team }));
+  await chats('personal', 'Project team');
+  const second = bubbles.filter({ hasText: 'two.png' });
+  await second.getByText('Not downloaded, as chosen.').waitFor();
+  await second.getByRole('button', { name: 'Download', exact: true }).click();
+  await toast.getByText('The file is on its way.').waitFor();
+  assert.equal(states()['photo-2'], 'pending');
+  await fetch();
+  await page.waitForFunction(
+    () => document.querySelectorAll<HTMLImageElement>('.photo')[1]?.naturalWidth === 1,
+  );
+  // The conversation follows a choice while it is open.
+  await hooks.personal!.receive(incoming('photo-3', '', { ...files('three'), chat: team }));
+  const third = bubbles.filter({ hasText: 'three.png' });
+  await third.getByText('Not downloaded, as chosen.').waitFor();
+  await page.locator('.recipient').click();
+  await click('Text only');
+  await option('Everything').click();
+  await toast.getByText('Saved. 1 file (68 B) will be downloaded.').waitFor();
+  await dialog.getByRole('button', { name: 'Everything', exact: true }).waitFor();
+  await round(page);
+  assert.ok(await dialog.locator('.error').isHidden());
+  await click('Close');
+  await third.getByText('Waiting to download.').waitFor();
+  await page.locator('.recipient').click();
+  await click('Everything');
+  await option('Like its type').click();
+  await dialog.getByText('Delete the files that are here?').waitFor();
+  await click('Keep them');
+  await click('Close');
+  await third.getByText('Not downloaded, as chosen.').waitFor();
+  // One that keeps nothing says so, and its details bring it back.
+  await contact('Alex Kim').click();
+  const notice = page.getByText('New messages are not saved, as chosen for this chat.');
+  await notice.waitFor();
+  await hooks.personal!.receive(
+    incoming('lost', 'Never here', { chat: { id: 'room-1', name: 'Alex Kim', kind: 'direct' } }),
+  );
+  await box.fill('Hello');
+  await box.press('Enter');
+  await toast.getByText('Sent. This conversation does not keep a copy here.').waitFor();
+  // After a reload it says so before the list comes.
+  const list = await hold(page, 'chats.browse');
+  await page.reload();
+  await notice.waitFor();
+  await list();
+  assert.equal(await bubbles.filter({ hasText: 'Never here' }).count(), 0);
+  await page.locator('.recipient').click();
+  await click('Nothing');
+  await option('Like its type').click();
+  await dialog.getByRole('button', { name: 'Everything', exact: true }).waitFor();
+  assert.ok(await notice.isHidden());
+  await click('Close');
+  await hooks.personal!.receive(
+    incoming('found', 'Here again', { chat: { id: 'room-1', name: 'Alex Kim', kind: 'direct' } }),
+  );
+  await bubbles.filter({ hasText: 'Here again' }).waitFor();
+
+  // What leaves from Telegram may come back. From WhatsApp it does not.
+  await click('Accounts');
+  await manage('personal');
+  await option('Groups').click();
+  await click('Delete the files that are here');
+  await dialog.getByText('2 files · 136 B').waitFor();
+  await dialog.getByText(/again while Telegram keeps it/).waitFor();
+  await page.waitForTimeout(600);
+  await click('Delete files');
+  await toast.getByText('2 files deleted.').waitFor();
+  const left = { 'photo-1': 'skipped', 'photo-2': 'skipped', 'photo-3': 'skipped' };
+  assert.deepEqual(states(), left);
+  await click('Close');
+  await card('personal').getByText('Manage').click();
+  await dialog.getByText('Left out by choice').waitFor();
+  await click('Close');
+  await manage('studio');
+  assert.equal(await option('Supergroups').count(), 0);
+  await line('Maya Chen').getByRole('checkbox').check();
+  await click('Choose for 1 chat');
+  await option('Text only').click();
+  await dialog.getByText(/WhatsApp does not send these files again/).waitFor();
+  await page.waitForTimeout(600);
+  await click('Delete files');
+  await toast.getByText('1 file deleted.').waitFor();
+  await click('Close');
+  await chats('studio', 'Maya Chen');
+  await bubbles.getByText('Removed from this archive.').waitFor();
+  assert.deepEqual(errors, []);
+});
+test('a choice names whom it reaches, and what is not here says why', async (t) => {
+  const { page, card, click, bubbles, box, dialog, toast, chats, hooks, sessions, store, api, errors } =
+    await open(t);
+  const keep = async (args: object) => {
+    const all = { account: 'personal', ...args };
+    const { confirmation } = (await api.call('owner', 'chats.keep', all)) as { confirmation: string | null };
+    if (confirmation) await api.call('owner', 'chats.keep', { ...all, confirmation });
+  };
+  const option = (name: string) => dialog.getByRole('button', { name: new RegExp('^' + name) });
+  const line = (name: string) => dialog.locator('.mark').filter({ hasText: name });
+  // Every file of the direct chats is with Maya, who keeps them.
+  await keep({ chat: 'room-3', keep: 'everything' });
+  await keep({ kind: 'direct', keep: 'text' });
+  await card('personal').getByText('Manage').click();
+  await click('What to keep');
+  await option('Direct chats').click();
+  await dialog.getByText('Chats with a choice of their own keep it.').waitFor();
+  assert.equal(await dialog.getByText('Delete the files that are here').count(), 0);
+  await click('Back');
+  // A search may hide a mark, and the choice still reaches it.
+  await line('Alex Kim').getByRole('checkbox').check();
+  await dialog.getByLabel('Search').fill('maya');
+  await line('Alex Kim').waitFor({ state: 'detached' });
+  await line('Maya Chen').getByRole('checkbox').check();
+  await click('Choose for 2 chats');
+  const both = dialog.getByText('Alex Kim, Maya Chen');
+  await both.waitFor();
+  await option('Nothing').click();
+  await dialog.getByText('Stop saving new messages?').waitFor();
+  await both.waitFor();
+  await click('Close');
+  // Without any chat, nobody searched for a name yet.
+  await sessions.connect(store.add('empty', 'telegram', undefined, 30, 0));
+  await card('empty').getByText('Manage').click();
+  await click('What to keep');
+  await dialog.getByText('No conversations yet.').waitFor();
+  await dialog.getByLabel('Search').fill('maya');
+  await dialog.getByText('Nobody with this name.').waitFor();
+  await click('Close');
+
+  await keep({ kind: 'group', keep: 'text' });
+  const chat = { id: 'room-0', name: 'Project team', kind: 'group' };
+  const media = { name: 'trailer.mp4', mime: 'video/mp4', size: 68 };
+  await hooks.personal!.receive(incoming('trailer', '', { chat, media, pointer: 'fake' }));
+  await chats('personal', 'Project team');
+  const trailer = bubbles.filter({ hasText: 'trailer.mp4' });
+  await trailer.getByText('Not downloaded, as chosen.').waitFor();
+  // Even if only the phone had it, nobody can ask for it anymore.
+  store.run(
+    "UPDATE messages SET data=json_set(data,'$.media.error','waiting for the phone') WHERE id='trailer'",
+  );
+  hooks.personal!.deleted('room-0', ['trailer']);
+  await trailer.getByText('Not downloaded before the message was deleted.').waitFor();
+  assert.equal(await trailer.getByRole('button', { name: /Download|Ask now/ }).count(), 0);
+  // Somebody of whom nothing was ever saved also has a choice.
+  await keep({ kind: 'direct', keep: 'nothing' });
+  await click('New message');
+  await dialog.getByLabel('To').fill('@example');
+  await click('Continue');
+  await page.locator('.thread-head').getByText('New contact').waitFor();
+  await box.fill('Hello');
+  await click('Send');
+  await click('Send message');
+  await toast.getByText('Sent. This conversation does not keep a copy here.').waitFor();
+  await page.locator('.recipient').click();
+  await dialog.getByRole('button', { name: 'Nothing', exact: true }).click();
+  await option('Everything').click();
+  await dialog.getByRole('button', { name: 'Everything', exact: true }).waitFor();
+  const own =
+    "SELECT keep FROM keeping WHERE account='personal' AND scope NOT IN ('direct','group','room-3')";
+  assert.deepEqual(
+    store.all<{ keep: string }>(own).map((r) => r.keep),
+    ['everything'],
+  );
+  assert.deepEqual(errors, []);
+});
+test('a slow answer about what to keep never opens anything over what the person does next', async (t) => {
+  const { page, card, click, dialog, toast, hooks, sessions, store, api, fits, contact } = await open(
+    t,
+    phone,
+  );
+  const team = { id: 'room-0', name: 'Project team', kind: 'group' };
+  await hooks.personal!.receive(
+    incoming('photo', '', {
+      chat: team,
+      media: { name: 'one.png', mime: 'image/png', size: 68 },
+      pointer: 'fake',
+    }),
+  );
+  const a = store.account('personal');
+  await sessions.m.fetchOne(a, sessions.client(a), () => true);
+  const option = (name: string) => dialog.getByRole('button', { name: new RegExp('^' + name) });
+  const groups = async () => {
+    await card('personal').getByText('Manage').click();
+    await click('What to keep');
+    await option('Groups').click();
+  };
+  await groups();
+  await click('Back');
+  // Nothing is wider than the screen of a phone.
+  assert.ok(await dialog.evaluate((n) => n.scrollWidth <= n.clientWidth));
+  await option('Groups').click();
+  let release = await hold(page, 'chats.keep');
+  await option('Text only').click();
+  await click('Close');
+  await card('studio').getByText('Manage').click();
+  await dialog.getByText('Files and space').waitFor();
+  await release();
+  await toast.getByText('Saved.').waitFor();
+  assert.equal(await dialog.locator('h2').innerText(), 'studio');
+  await click('Close');
+  // The choice was saved. The question about the files waits for the person to come back.
+  await groups();
+  assert.equal(await option('Text only').getAttribute('aria-current'), 'true');
+  release = await hold(page, 'attachments.release');
+  await option('Text only').click();
+  await option('Groups').waitFor();
+  await click('Back');
+  await release();
+  await dialog.getByText('Files and space').waitFor();
+  assert.equal(await dialog.getByText('Delete the files that are here?').count(), 0);
+  await click('Close');
+  // The person confirmed, and went on.
+  await groups();
+  await click('Delete the files that are here');
+  await page.waitForTimeout(600);
+  release = await hold(page, 'attachments.release');
+  await click('Delete files');
+  await click('Close');
+  await card('studio').getByText('Manage').click();
+  await click('What to keep');
+  await release();
+  await toast.getByText('1 file deleted.').waitFor();
+  assert.equal(await dialog.locator('h2').innerText(), 'What to keep in studio');
+  await click('Close');
+  // An older answer never takes the place of a newer one.
+  await card('personal').getByText('Manage').click();
+  await click('What to keep');
+  const lines = dialog.locator('.mark');
+  await lines.nth(3).waitFor();
+  release = await hold(page, 'chats.usage');
+  await dialog.getByLabel('Search').fill('sam');
+  await page.waitForTimeout(500);
+  const args = { account: 'personal', kind: 'channel', keep: 'text' };
+  await api.call('owner', 'chats.keep', args);
+  await dialog.getByLabel('Search').fill('maya');
+  await option('Channels Text only').waitFor();
+  await release();
+  await option('Channels Text only').waitFor({ timeout: 1000 });
+  assert.match(await lines.first().innerText(), /^Maya Chen/);
+  await click('Close');
+  // The choice for one conversation says nothing about the one that is open now.
+  await card('personal').getByText('Open chats').click();
+  await contact('Alex Kim').click();
+  await page.locator('.recipient').click();
+  release = await hold(page, 'chats.keep');
+  await click('Everything');
+  await option('Nothing').click();
+  await click('Close');
+  await release();
+  assert.ok(await dialog.isHidden());
+  await page.locator('.recipient').click();
+  await click('Everything');
+  await option('Nothing').click();
+  await page.waitForTimeout(600);
+  release = await hold(page, 'chats.usage');
+  await click('Stop saving');
+  await click('Close');
+  await click('Back to chats');
+  await contact('Sam Rivera').click();
+  // The list would put it right a moment later.
+  const list = await hold(page, 'chats.browse');
+  await release();
+  assert.ok(await page.getByText('New messages are not saved').isHidden());
+  await list();
+  await click('Back to chats');
+  await contact('Project team').waitFor();
+  await fits();
+});
 test('an inbox is added, read and cleaned without any way to send', async (t) => {
   const { page, card, click, contact, bubbles, dialog, toast, errors } = await open(t);
   const mail = await new ImapServer().listen(t);
@@ -1881,6 +2233,11 @@ test('an inbox is added, read and cleaned without any way to send', async (t) =>
   await card('receipts').getByText('Open chats').click();
   await contact('Example shop <shop@example.org>').click();
   await bubbles.getByText('Invoice for January').waitFor();
+  // An inbox is always copied whole.
+  await page.locator('.recipient').click();
+  await dialog.getByText('Address for the terminal and other programs').waitFor();
+  assert.equal(await dialog.getByText('What to keep').count(), 0);
+  await click('Close');
   for (const name of ['New message', 'Send', 'Attach file', 'Reply'])
     assert.equal(await page.getByRole('button', { name, exact: true }).count(), 0);
   mail.expunge(2);
@@ -1923,6 +2280,7 @@ test('an inbox is added, read and cleaned without any way to send', async (t) =>
   await click('Accounts');
   await card('receipts').getByText('No connection. Trying again by itself.').waitFor();
   await card('receipts').getByText('Manage').click();
+  assert.equal(await dialog.getByText('What to keep').count(), 0);
   await click('Change the server or the password');
   await dialog.getByLabel('IMAP server').fill(other.address);
   await dialog.getByLabel('User').fill(other.user);

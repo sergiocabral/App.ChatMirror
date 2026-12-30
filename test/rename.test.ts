@@ -98,6 +98,7 @@ for (const provider of ['whatsapp', 'telegram'] as const) {
       store.run("UPDATE messages SET download='failed'");
       store.run("UPDATE accounts SET gap='partial'");
       store.run("INSERT INTO requests VALUES('demo','test','sig','unknown',null)");
+      store.run("INSERT INTO keeping VALUES('demo','c','text')");
       const changing = rename(confirmation);
       await turn();
       assert.equal(events.at(-1), 'close demo');
@@ -120,6 +121,7 @@ for (const provider of ['whatsapp', 'telegram'] as const) {
       assert.equal(store.usage(newAlias).failed, 1);
       assert.equal(store.usage(newAlias).messages, 1);
       assert.ok(store.one('SELECT 1 FROM requests WHERE account=?', newAlias));
+      assert.ok(store.one("SELECT 1 FROM keeping WHERE account=? AND keep='text'", newAlias));
       // A page that was still waiting follows the account.
       sessions.tick();
       assert.equal(store.one('SELECT 1 FROM pages WHERE dirty=1'), undefined);

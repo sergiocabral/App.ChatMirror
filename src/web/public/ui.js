@@ -123,6 +123,32 @@ export const others = (shown, total) => [
   () => muted(count(shown) + ' of ' + count(total) + '. Keep typing to find the others.'),
 ];
 export const space = () => el('span', 'spacer');
+// A list found by name. `load` gives its lines for `pieces`, and may do something `also` with the last answer.
+export function finder(load) {
+  const search = input('search', 'Search by name or number'),
+    list = el('div', 'chat-list');
+  let turn = 0,
+    timer;
+  async function look() {
+    const mine = ++turn;
+    const query = search.value.trim();
+    const { items, shown, total, also } = await load(query);
+    if (mine !== turn) return;
+    also?.();
+    const none = query ? 'Nobody with this name.' : 'No conversations yet.';
+    pieces(list, items.length ? [...items, others(shown, total)] : [['none', none, () => empty(none)]]);
+  }
+  search.oninput = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => attempt(look), 250);
+  };
+  // Enter confirms the dialog, and this field only looks for names.
+  search.onkeydown = (e) => {
+    if (e.key === 'Enter') e.preventDefault();
+  };
+  void attempt(look);
+  return { node: stack(field('Search', search), list), look };
+}
 // Do what a person asked for, and say there what went wrong. After a slow answer the person may be somewhere
 // else, so the function also receives a way to know.
 export async function attempt(fn, ...args) {
@@ -340,9 +366,9 @@ for (const type of ['mousedown', 'click'])
     },
     true,
   );
-export function confirmAction(title, detail, label, fn, danger = true) {
+export function confirmAction(title, detail, label, fn, danger = true, no = 'Cancel') {
   const yes = calm(button(label, fn, danger ? 'danger' : 'primary'));
-  modal(title, stack(detail, row(space(), button('Cancel', back, 'cancel'), yes)), { over: dialog.open });
+  modal(title, stack(detail, row(space(), button(no, back, 'cancel'), yes)), { over: dialog.open });
 }
 // Only silence counts as a failure. A slow line needs its time for a large answer.
 async function request(path, patience, options, read) {

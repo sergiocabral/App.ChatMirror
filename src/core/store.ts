@@ -5,7 +5,8 @@ import { check, fold, providerNames, PublicError, type Account, type Provider, v
 import { home, initStorage, real } from './disk.ts';
 import { recover } from './maintenance.ts';
 
-type Totals = 'size' | 'messages' | 'pending' | 'waitingForSpace' | 'waitingForPhone' | 'failed' | 'gone';
+type Totals =
+  'size' | 'messages' | 'pending' | 'waitingForSpace' | 'waitingForPhone' | 'failed' | 'gone' | 'skipped';
 export class Store {
   settings = initStorage();
   db = new DatabaseSync(path.join(home(), 'database.sqlite'));
@@ -43,7 +44,8 @@ export class Store {
       .exec(`CREATE TABLE IF NOT EXISTS arrivals(seq INTEGER PRIMARY KEY AUTOINCREMENT,${owner},identity TEXT NOT NULL,data TEXT NOT NULL,failed INTEGER NOT NULL DEFAULT 0);
  CREATE INDEX IF NOT EXISTS arrived ON arrivals(account,seq);
  CREATE TABLE IF NOT EXISTS history(${owner},chat TEXT NOT NULL,since INTEGER NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(account,chat));
- CREATE TABLE IF NOT EXISTS attempts(${owner},chat TEXT NOT NULL,id TEXT NOT NULL,tries INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(account,chat,id));`);
+ CREATE TABLE IF NOT EXISTS attempts(${owner},chat TEXT NOT NULL,id TEXT NOT NULL,tries INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(account,chat,id));
+ CREATE TABLE IF NOT EXISTS keeping(${owner},scope TEXT NOT NULL,keep TEXT NOT NULL,PRIMARY KEY(account,scope));`);
     // Earlier versions always write 1 here, so what they add is looked at again.
     if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version < 2)
       this.tx(() => this.review());
@@ -166,7 +168,8 @@ export class Store {
       `SELECT
  COALESCE((SELECT sum(size) FROM pages WHERE account=?),0)+coalesce(sum(bytes),0) size,
  count(*) messages, count(*) FILTER(WHERE download='pending') pending, ${waits} waitingForSpace, ${waits} waitingForPhone,
- count(*) FILTER(WHERE download='failed') failed, count(*) FILTER(WHERE download='gone') gone
+ count(*) FILTER(WHERE download='failed') failed, count(*) FILTER(WHERE download='gone') gone,
+ count(*) FILTER(WHERE download='skipped') skipped
  FROM messages WHERE account=?`,
       id,
       'waiting for space',

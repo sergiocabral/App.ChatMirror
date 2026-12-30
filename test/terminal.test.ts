@@ -71,6 +71,7 @@ test('forced SSH gateway denies shell and file paths. MCP advertises profile-spe
     'accounts_list',
     'chats_browse',
     'chats_list',
+    'chats_usage',
     'messages_list',
     'messages_search',
   ]);
@@ -92,6 +93,8 @@ test('owner tools serialize and a second service is refused', async (t) => {
   const tools = (await client.listTools()).tools;
   assert.ok(tools.some((tool) => tool.name === 'messages_reply'));
   assert.ok(tools.some((tool) => tool.name === 'cleanup_preview'));
+  const destructive = tools.filter((tool) => tool.annotations?.destructiveHint).map((tool) => tool.name);
+  assert.ok(['attachments_release', 'messages_delete'].every((name) => destructive.includes(name)));
   assert.equal(
     (await client.callTool({ name: 'accounts_add', arguments: { account: 'example', provider: 'telegram' } }))
       .isError,
@@ -207,6 +210,7 @@ test('account blocks group wrapped warnings and distinguish import from attachme
     waitingForPhone: 7,
     failed: 0,
     gone: 2,
+    skipped: 5,
   };
   for (const columns of [40, 80]) {
     const alias = 'a'.repeat(48);
@@ -219,7 +223,7 @@ test('account blocks group wrapped warnings and distinguish import from attachme
     assert.match(blocks[0], /connecting/);
     assert.match(
       blocks[0].replace(/\s+/g, ' '),
-      /9 pending, 7 of them wait for the phone, 0 failed, 2 no longer available/,
+      /9 pending, 7 of them wait for the phone, 0 failed, 2 no longer available, 5 left out by choice/,
     );
     assert.ok(!blocks[0].includes('Warning'));
     assert.ok(blocks[1].startsWith(alias + '\n'));
@@ -248,6 +252,96 @@ test('wizard retries alias before storage and recomputes the suggestion. Configu
   assert.match(run('c\ndemo\nr\ndemo-wa\ny\nq\n'), /Keep custom mirror[\s\S]*Renamed demo → demo-wa/);
 });
 
+test('the menu chooses what chats keep, and deletes only what a person confirms', async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-menu-'));
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const { Store } = await import('../src/core/store.ts');
+  const { Mirror } = await import('../src/modules/mirror.ts');
+  const { picked, useLine } = await import('../src/interfaces/terminal.ts');
+  const store = new Store();
+  store.add('demo', 'telegram', path.join(tmp, 'files'), 0, 0);
+  store.add('inbox', 'email', path.join(tmp, 'inbox'), 0, 0);
+  store.run("UPDATE accounts SET identity=id WHERE id='demo'");
+  const a = store.account('demo'),
+    m = new Mirror(store);
+  m.verify(a, true);
+  const chats = [
+    { id: '-1001', name: 'Course library', kind: 'supergroup' },
+    { id: '-1002', name: 'Book club', kind: 'supergroup' },
+    { id: '-1003', name: 'City news', kind: 'channel' },
+  ];
+  const file = (n: number, id: string, size: number) =>
+    m.ingest(a, {
+      ...{ id, chat: chats[n], from: 'Ana', mine: id === 'mine', text: '', at: Date.now() - 1000 },
+      media: { name: id + '.bin', mime: '', size },
+    });
+  const download = async () =>
+    (async function* () {
+      yield Buffer.alloc(3 * 1024 ** 2);
+    })();
+  file(0, 'here', 3 * 1024 ** 2);
+  await m.fetchOne(a, { download }, () => true);
+  file(0, 'mine', 2 * 1024 ** 4);
+  file(1, 'book', 1536);
+  file(2, 'news', 500);
+  await m.flushAll(a);
+  store.close();
+  const run = (input: string) => {
+    const p = spawnSync(cmd, [], { encoding: 'utf8', input: 'c\n' + input, timeout: 6000 });
+    assert.equal(p.status, 0);
+    return p.stdout.replace(/\s+/g, ' ');
+  };
+  const states = () => {
+    const store = new Store();
+    const rows = store.all<{ id: string; download: string }>('SELECT id,download FROM messages ORDER BY id');
+    const keeping = store.all<{ scope: string; keep: string }>('SELECT scope,keep FROM keeping');
+    store.close();
+    return [Object.fromEntries(rows.map((r) => [r.id, r.download])), keeping.map((r) => [r.scope, r.keep])];
+  };
+  // By type, and Enter keeps the files that are here.
+  const first = run('demo\nk\nt\n3\nt\n\nb\nq\n');
+  assert.match(first, /Direct chats: everything · Groups: everything · Supergroups: everything · Channels/);
+  assert.match(
+    first,
+    /1 Course library Supergroup · everything 3 MB here · 2 TB not here · you wrote 1 of 2 2 Book club/,
+  );
+  assert.match(first, /Saved\. 2 files \(2 TB\) left the queue\./);
+  assert.match(first, /still have 1 file \(3 MB\) here\. Once deleted, you can ask Telegram/);
+  assert.match(first, /Supergroups: text only/);
+  assert.doesNotMatch(first, /Deleted/);
+  assert.deepEqual(states(), [
+    { book: 'skipped', here: '', mine: 'skipped', news: 'pending' },
+    [['supergroup', 'text']],
+  ]);
+  // Several chats at once, then one of them like its type again, with the files deleted.
+  const second = run('demo\nk\n1-2\ne\n1\nl\ndemo\nb\nq\n');
+  assert.match(second, /Saved\. 2 files \(2 TB\) entered the queue\./);
+  assert.match(second, /Supergroup · everything, chosen for this chat/);
+  assert.match(second, /Deleted 1 file\./);
+  assert.deepEqual(states()[0], { book: 'pending', here: 'skipped', mine: 'skipped', news: 'pending' });
+  // Nothing needs another answer. An empty one changes nothing.
+  assert.match(run('demo\nk\n/\nnews\n1\nn\n\nb\nq\n'), /will not be saved.*Continue/);
+  assert.deepEqual(states()[1], [
+    ['supergroup', 'text'],
+    ['-1002', 'everything'],
+  ]);
+  run('demo\nk\n/\nnews\n1\nn\ny\nb\nq\n');
+  assert.equal((states()[1] as string[][]).find(([scope]) => scope === '-1003')![1], 'nothing');
+  assert.doesNotMatch(run('inbox\n\nq\n'), /What to keep/);
+  assert.deepEqual(picked('1,3-5, 4', 8), [1, 3, 4, 5]);
+  for (const typed of ['0', '9', '5-3', '1,', 'x', '1;2']) assert.deepEqual(picked(typed, 8), []);
+  const line = useLine(
+    {
+      ...{ id: '1', label: 'A'.repeat(60), kind: 'direct', keep: 'nothing', own: true, messages: 0, mine: 0 },
+      ...{ files: 0, bytes: 0, missing: 0, missingBytes: 0 },
+    },
+    1,
+    40,
+  );
+  assert.ok(line.split('\n').every((text) => text.length <= 40));
+  assert.match(line, /No messages/);
+});
 test('the menu warns before interrupting history and defaults to cancel', (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-wizard-'));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));

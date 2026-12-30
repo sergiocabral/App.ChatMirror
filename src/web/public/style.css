@@ -543,6 +543,20 @@ dialog .chat-list {
   max-height: 38dvh;
   padding: 0;
 }
+/* A long one moves with the whole dialog, and what it leads to stays in sight. */
+dialog .whole .chat-list {
+  max-height: none;
+  overflow: visible;
+  gap: 0;
+}
+dialog .foot {
+  position: sticky;
+  bottom: -26px;
+  margin-bottom: -26px;
+  padding-block: 12px 15px;
+  background: var(--surface);
+  border-top: 1px solid var(--stroke);
+}
 dialog h2:focus {
   outline: none;
 }
@@ -633,6 +647,14 @@ dialog h3:not(:first-child) {
   width: 17px;
   height: 17px;
   accent-color: var(--accent);
+}
+.mark {
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 2px;
+}
+.mark + .mark {
+  border-top: 1px solid var(--stroke);
 }
 .qr {
   display: block;

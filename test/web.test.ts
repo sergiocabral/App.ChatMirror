@@ -11,6 +11,7 @@ import { setProfile } from '../src/core/access.ts';
 import { initStorage } from '../src/core/disk.ts';
 import { WebServer } from '../src/web/server.ts';
 import { wait } from '../src/core/model.ts';
+import { observe } from '../src/modules/addresses.ts';
 import { ImapServer } from './imap-fixture.ts';
 import { fixture, reserve, unused } from './web-fixture.ts';
 
@@ -195,6 +196,17 @@ test('the page names a folder only when somebody has to bring it back', async (t
   sessions.tick();
   await sessions.connect(store.account('studio'));
   assert.equal(JSON.stringify(await call('overview')).includes(tmp), false);
+});
+test('a choice for people whose address just changed reaches them', async (t) => {
+  const { start, hooks, store } = await fixture(t);
+  const { call } = await panel(await start());
+  const phone = '12025550177@s.whatsapp.net',
+    lid = '900000000177@lid';
+  hooks.studio!.contacts([{ id: phone, name: 'Dora Lane', phone: '12025550177', kind: 'user' }]);
+  observe(store, store.account('studio'), phone, lid);
+  await call('chats.keep', { account: 'studio', chat: ['room-1', phone], keep: 'text' });
+  const [dora] = (await call('chats.usage', { account: 'studio', chat: phone })).rows;
+  assert.deepEqual([dora.id, dora.keep], [lid, 'text']);
 });
 test('the page asks for a stretch of a conversation, and for the rest only when something changed', async (t) => {
   const { start, hooks } = await fixture(t);

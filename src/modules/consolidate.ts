@@ -6,8 +6,17 @@ import { filePath, free, home, sessionDir, within, hash } from '../core/disk.ts'
 import { checkDirectory, commitMaintenance, exists, profileChanges, type Move } from '../core/maintenance.ts';
 import { check, safeError, type Account, type Chat } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
-import { address, direct, migrateReceipts, pairFor, verifiedTitle, type Pair } from './addresses.ts';
+import {
+  address,
+  direct,
+  migrateChoice,
+  migrateReceipts,
+  pairFor,
+  verifiedTitle,
+  type Pair,
+} from './addresses.ts';
 import { readArchive, writeArchive, type Item } from './archive.ts';
+import { align } from './keeping.ts';
 import { inOrder, Mirror, type Row, type Room } from './mirror.ts';
 
 // Only read the provider's address index. The phone and LID must each
@@ -107,7 +116,16 @@ function stage(s: Store, a: Account, changes: Batch[], oldBytes: number) {
         // The names of people come last, once the new index knows them.
         for (const p of pages) s.run('INSERT INTO pages VALUES(?,?,?,1,?)', a.id, chat.id, p.day, p.size);
         migrateReceipts(s, a, pair);
+        migrateChoice(s, a, pair);
+        // Also what a person asked for, or when to try again.
+        s.run('UPDATE OR IGNORE attempts SET chat=? WHERE account=? AND chat=?', chat.id, a.id, pair.phone);
+        s.run('DELETE FROM attempts WHERE account=? AND chat=?', a.id, pair.phone);
       }
+      align(
+        s,
+        a,
+        changes.map(({ chat }) => chat.id),
+      );
       check(!s.one('PRAGMA foreign_key_check'), 'Invalid references after migration.');
       check(free(home()) >= s.settings.reserveBytes, 'Insufficient index reserve.');
     },

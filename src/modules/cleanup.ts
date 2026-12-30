@@ -1,5 +1,8 @@
 import { randomUUID, createHash } from 'node:crypto';
+import { setImmediate as turn } from 'node:timers/promises';
+import type { Previews } from '../core/maintenance.ts';
 import { check, dayMs, isoDay, type Account, type RecordData } from '../core/model.ts';
+import { leftOut, within, type Scope } from './keeping.ts';
 import { record, type Row, type Part, type Mirror } from './mirror.ts';
 import { render } from './transcript.ts';
 
@@ -137,4 +140,61 @@ export class Cleanup {
     // The choice is safe in the index. Rewriting thousands of pages may take a while.
     return this.m.flushAll(a).then(() => ({ account: a.id, cleaned: true, ...counts }));
   }
+}
+
+// Delete the files that are still here from chats that keep none. The first call only counts. Telegram may be asked
+// for each one again while it has the message, but the address of a file on WhatsApp is already gone.
+export async function release(
+  m: Mirror,
+  previews: Previews,
+  owner: string,
+  a: Account,
+  scope: Scope,
+  token?: string,
+) {
+  check(a.active !== -1, 'Reconnect a detached archive before cleanup.');
+  const s = m.store;
+  const chats = within(s, a, scope)
+    .map((r) => r.chat)
+    .filter((id) => m.keeps(a, { id }) !== 'everything');
+  check(!scope.chats || chats.length, 'These chats keep their files. Choose that first with chats.keep.');
+  const rows = s.all<Pick<Row, 'chat' | 'id' | 'bytes'>>(
+    `SELECT chat,id,bytes FROM messages WHERE account=? AND bytes>0 AND chat IN (SELECT value FROM json_each(?))
+ ORDER BY chat,id`,
+    a.id,
+    JSON.stringify(chats),
+  );
+  const again = a.provider === 'telegram';
+  const report = {
+    account: a.id,
+    chats: new Set(rows.map((r) => r.chat)).size,
+    files: rows.length,
+    bytes: rows.reduce((total, r) => total + r.bytes, 0),
+    again,
+  };
+  if (!rows.length) return { ...report, confirmation: null, deleted: 0 };
+  const items = rows.map((r) => [r.chat, r.id]);
+  const confirmation = previews.verify({ owner, release: a.id, items }, token);
+  if (confirmation) return { ...report, confirmation, deleted: 0 };
+  m.verify(a);
+  let deleted = 0;
+  for (let i = 0; i < rows.length; i += 200) {
+    s.tx(() => {
+      for (const { chat, id } of rows.slice(i, i + 200)) {
+        // The rest of the program works between these steps, and the person may have chosen again.
+        const r = m.row(a, chat, id);
+        if (!r?.bytes || m.keeps(a, { id: chat }) === 'everything') continue;
+        const data = record(r),
+          { file, ...media } = data.media!,
+          there = again && !data.deleted;
+        m.unlink(a, r);
+        data.media = there ? { ...media, error: leftOut } : { ...media, removed: true };
+        m.save(a, data, null, there ? 'skipped' : '', 0);
+        deleted++;
+      }
+    });
+    await turn();
+  }
+  await m.flushAll(a);
+  return { ...report, confirmation: null, deleted };
 }

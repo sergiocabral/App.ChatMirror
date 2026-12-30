@@ -19,7 +19,7 @@ Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror
 - **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal or in the local web interface. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
 - **Email** — Enter the IMAP server, user and password of the mailbox. Some providers need an app password. Only the inbox is read and nothing is marked as read. When an email leaves the inbox, its copy here is [deleted after 30 days](./docs/operations.md#email-inboxes). These accounts never send.
 
-The initial import requests **30 days** of available history by default, or the whole inbox for email. New messages accumulate until you clean up. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
+The initial import requests **30 days** of available history by default, or the whole inbox for email. New messages accumulate until you clean up. Files are saved too, unless you [choose what each chat keeps](./docs/operations.md#what-to-keep), for example only the text of large groups and channels that you just follow. Keep both `~/ChatMirror/` (plain-text archives) and `~/.chatmirror/` (credentials and database) private.
 
 Open an archived message to see its [reactions and observed history](./docs/operations.md#reactions). The terminal shows current reactions. JSON clients also receive the history. Existing archives work in place.
 
@@ -39,9 +39,9 @@ Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.
 
 Choose **M → alias → L** for recent conversations. Select a number to read, **/** to find a name or known phone, **C** for contacts without messages and **I** for exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
-### Upgrading to 1.6.0
+### Upgrading to 1.7.0
 
-Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that 1.4.0 ignores, so you can go back. Reload any open web page.
+Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Everything goes on being saved until you [choose otherwise](./docs/operations.md#what-to-keep). Earlier versions ignore these choices, so going back to one of them saves everything new again. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that earlier versions ignore, so you can go back. Reload any open web page.
 
 ### Upgrading to 1.2.1
 
@@ -57,22 +57,23 @@ With the app running, open a second terminal in the project folder. Replace `per
 ./bin/chatmirror chats list --account personal-wa --limit 10
 ./bin/chatmirror chats browse --account personal-wa --query Garden
 ./bin/chatmirror messages search --account personal-wa --text invoice
+./bin/chatmirror chats keep --account personal-tg --kind channel --keep text
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 30d --part media
 ./bin/chatmirror messages delete --account personal-mail --older-than 90d
 ```
 
 Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output is JSON.
 
-| Area          | Actions                                                        |
-| ------------- | -------------------------------------------------------------- |
-| `accounts`    | `list`, `add`, `reconnect`, `configure`, `rename`, `remove`    |
-| `chats`       | `list`, `browse`, `map` (owner), `consolidate` (offline owner) |
-| `messages`    | `list`, `search`, `send`, `reply`, `status`, `delete` (email)  |
-| `attachments` | `upload`, `download`, `retry`                                  |
-| `sync`        | `pause`, `resume`, `history`                                   |
-| `web`         | `status`, `start [--port PORT]`, `stop` (local owner only)     |
-| `cleanup`     | `preview`, `confirm`                                           |
+| Area          | Actions                                                                         |
+| ------------- | ------------------------------------------------------------------------------- |
+| `accounts`    | `list`, `add`, `reconnect`, `configure`, `rename`, `remove`                     |
+| `chats`       | `list`, `browse`, `usage`, `keep`, `map` (owner), `consolidate` (offline owner) |
+| `messages`    | `list`, `search`, `send`, `reply`, `status`, `delete` (email)                   |
+| `attachments` | `upload`, `download`, `retry`, `release`                                        |
+| `sync`        | `pause`, `resume`, `history`                                                    |
+| `web`         | `status`, `start [--port PORT]`, `stop` (local owner only)                      |
+| `cleanup`     | `preview`, `confirm`                                                            |
 
-`messages delete` and `cleanup preview` only show what would be removed, with a confirmation for the actual removal. Complete sign-in in the interactive menu or local web interface. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
+`messages delete`, `attachments release` and `cleanup preview` only show what would be removed, with a confirmation for the actual removal. Complete sign-in in the interactive menu or local web interface. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
 
 [Storage and cleanup](./docs/operations.md) · [Implementation notes](./docs/progress.md) · [MIT License](./LICENSE)

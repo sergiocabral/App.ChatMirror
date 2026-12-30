@@ -110,9 +110,9 @@ function draw({ account, chat }) {
       open: (key) => go({ account: key }, true),
       manage: () => admin.account(a.key),
       // On a wide screen the list stays beside the conversation, so both are one screen.
-      chosen: ({ id, target, label, kind, last }) =>
+      chosen: ({ id, target, label, kind, keep, last }) =>
         go(
-          { account: a.key, chat: { id, target, label, kind, last } },
+          { account: a.key, chat: { id, target, label, kind, keep, last } },
           !narrow.matches || !!here().chat,
           true,
         ),

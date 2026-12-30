@@ -26,6 +26,7 @@ import {
   when,
 } from './ui.js';
 import { acts, badge, describe, downloading } from './accounts.js';
+import { whatToKeep } from './keeping.js';
 import { pickChat, profiles } from './profiles.js';
 
 const GB = 1024 ** 3;
@@ -415,6 +416,7 @@ export function administration({ refresh, stop, accounts, open }) {
         ['Waiting for the phone', a.waitingForPhone],
         ['Failed', a.failed],
         ['No longer available', a.gone],
+        ['Left out by choice', a.skipped],
       ].filter(([, fact]) => fact);
       pieces(body, [
         [
@@ -459,6 +461,11 @@ export function administration({ refresh, stop, accounts, open }) {
           'about the limit',
           1,
           () => muted('Empty means no limit. Close to the limit, files wait and messages go on.'),
+        ],
+        [
+          'keep',
+          a.provider !== 'email' && a.status !== 'files only',
+          () => choice('What to keep', () => whatToKeep(a), 'storage'),
         ],
         title('Synchronization', connected),
         [
