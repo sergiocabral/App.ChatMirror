@@ -145,6 +145,8 @@ export interface Client {
   send(data: Outgoing): Promise<Sent>;
   // Also with the tries so far, or -1 for a file that a person asked for. The fewer, the sooner it goes.
   download(m: Message, tries?: number): Promise<Readable | AsyncIterable<Uint8Array>>;
+  // A person wants the files that were given up.
+  askAgain?(): void;
   close(logout: boolean): Promise<void>;
 }
 export type Factory = (account: Account, dir: string, hooks: Hooks) => Promise<Client>;
@@ -162,8 +164,14 @@ export class LoginRequired extends PublicError {
 // A connection problem that may pass by itself.
 export class Temporary extends PublicError {}
 export class Refused extends PublicError {}
-// Nobody has this file anymore, so nobody has to ask for it again.
-export class Gone extends PublicError {}
+// No other try would bring this file. It may also end the wait of the others.
+export class Gone extends PublicError {
+  others: boolean;
+  constructor(message: string, others = false) {
+    super(message);
+    this.others = others;
+  }
+}
 export class Uncertain extends PublicError {
   sent?: Sent;
   constructor(sent?: Sent) {

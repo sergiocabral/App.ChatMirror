@@ -127,7 +127,8 @@ test('local owner can browse, manage and send from the selected account, includi
   await click('Message details');
   await dialog.getByText('Reaction history').waitFor();
   await click('Close');
-  await click('Load older messages');
+  // A real click scrolls to the button first, and there the page may already load them by itself.
+  await page.getByRole('button', { name: 'Load older messages' }).dispatchEvent('click');
   await bubbles.nth(54).waitFor();
   await bubbles.last().getByRole('button', { name: 'Reply' }).click();
   await box.fill('line one');
@@ -1145,6 +1146,7 @@ test('what others write pretends nothing, and what is pasted arrives as it is', 
   await chats('studio', 'Maya Chen');
   for (const [text, ...expected] of texts) {
     const links = bubbles.filter({ hasText: text }).locator('a');
+    await links.nth(expected.length - 1).waitFor();
     assert.deepEqual(await links.evaluateAll((all) => all.map((a) => a.getAttribute('href'))), expected);
     assert.deepEqual(await links.allInnerTexts(), expected);
     for (const link of await links.all()) assert.equal(await link.getAttribute('dir'), 'ltr');
@@ -1320,6 +1322,11 @@ test('a long conversation stays light, and nothing in it gets old', async (t) =>
     ['pending', 'waiting for the phone', 'Waiting for the phone, the only one that still has this file.'],
     ['pending', 'waiting for space', 'Waiting for free space.'],
     ['gone', 'no longer on the phone', 'Nobody has this file anymore.'],
+    [
+      'gone',
+      'too old, it may still open on the phone',
+      'Too old for WhatsApp. It may still open on the phone.',
+    ],
     ['failed', 'the phone did not answer', 'This file could not be downloaded: the phone did not answer.'],
   ]) {
     sql(download, error);
@@ -1632,6 +1639,11 @@ test('every state of an account says what happens and offers the way out', async
   await card('studio').getByText('Waiting for the phone to send 1 older file').waitFor();
   await card('studio').getByText('Manage').click();
   await dialog.getByText('The ones that wait for the phone come a few per minute').waitFor();
+  waits('too old, it may still open on the phone');
+  store.run("UPDATE messages SET download='gone' WHERE account='studio' AND id='m53'");
+  await round(page);
+  await dialog.getByText('The ones that are no longer available may still open on the phone.').waitFor();
+  await dialog.getByText('No longer available', { exact: true }).waitFor();
   // The dialog goes on telling what happens, and keeps what is being typed.
   await dialog.getByLabel('Space limit in GB').fill('7');
   await dialog.getByText(/^58 messages/).waitFor();

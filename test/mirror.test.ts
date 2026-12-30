@@ -8,7 +8,16 @@ import { filePath, free } from '../src/core/disk.ts';
 import { Store } from '../src/core/store.ts';
 import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { Cleanup, cutoff } from '../src/modules/cleanup.ts';
-import { dayMs, Gone, isoDay, Later, NoAnswer, PublicError, type Client } from '../src/core/model.ts';
+import {
+  dayMs,
+  Gone,
+  isoDay,
+  Later,
+  NoAnswer,
+  PublicError,
+  type Client,
+  type Message,
+} from '../src/core/model.ts';
 function setup(t: test.TestContext) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-'));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
@@ -264,7 +273,7 @@ test('files stop before the messages do, and a large one leaves the space that t
   assert.deepEqual(await round(), ['tight', 'loose', 'photo', 'song']);
   limit(60 * MiB);
   assert.deepEqual(await round(), ['tight', 'loose', 'film', 'photo', 'song']);
-  // The small ones of another account only count while it works.
+  // The small ones of another account only count while it works, and as far as its own limit goes.
   limit(0);
   const other = store.add('other', 'telegram', path.join(path.dirname(a.root), 'other'), 30, 0);
   store.run("UPDATE accounts SET active=1 WHERE id='other'");
@@ -275,13 +284,19 @@ test('files stop before the messages do, and a large one leaves the space that t
       media: { name: 'a.bin', mime: 'application/zip', size: 18 * MiB },
     });
   store.settings.reserveBytes = free(a.root) - 500 * MiB;
-  add('late film', 30 * MiB, msg.at + 3);
-  await round();
-  assert.equal(m.message(a, '1', 'late film').media!.error, 'waiting for space');
-  store.run("UPDATE accounts SET paused=1 WHERE id='other'");
-  store.run('DELETE FROM attempts');
-  await round();
-  assert.ok(m.message(a, '1', 'late film').media!.file);
+  for (const [id, change, undo] of [
+    ['late film', 'paused=1', 'paused=0'],
+    ['last film', 'quota=' + 100 * MiB, 'quota=0'],
+  ] as const) {
+    add(id, 30 * MiB, msg.at + 3);
+    await round();
+    assert.equal(m.message(a, '1', id).media!.error, 'waiting for space');
+    store.run(`UPDATE accounts SET ${change} WHERE id='other'`);
+    store.run('DELETE FROM attempts');
+    await round();
+    assert.ok(m.message(a, '1', id).media!.file);
+    store.run(`UPDATE accounts SET ${undo} WHERE id='other'`);
+  }
 });
 
 test('files that do not fit wait together, and all of them come once there is space', async (t) => {
@@ -322,9 +337,13 @@ test('a message that gets its author asks for its file again, and another one ca
     m.ingest(a, { ...photo, id, pointer: 'unsigned' });
     store.run('UPDATE messages SET download=? WHERE id=?', id, id);
   }
-  // Somebody else uses the same ID, later.
-  m.ingest(a, { ...signed, id: 'gone', from: 'Bruno', senderId: 'bruno', at: photo.at + 60000 });
-  assert.equal(m.message(a, chat.id, 'gone').senderId, undefined);
+  // Somebody else uses the same ID, later. That neither signs a message nor puts another file in it.
+  m.ingest(a, { ...photo, id: 'words', text: 'Only words', media: undefined });
+  for (const id of [...states, 'words']) {
+    const before = m.row(a, chat.id, id);
+    m.ingest(a, { ...signed, id, from: 'Bruno', senderId: 'bruno', at: photo.at + 60000 });
+    assert.deepEqual(m.row(a, chat.id, id), before);
+  }
   const asked: string[] = [];
   const client = {
     async download({ id, pointer }) {
@@ -341,9 +360,23 @@ test('a message that gets its author asks for its file again, and another one ca
     const { from, media } = m.message(a, chat.id, id);
     assert.deepEqual([from, !!media!.file, media!.error], ['Ana', true, undefined]);
   }
-  // What is already here is not asked for again.
+  // What is already here is not asked for again. What was given up only comes back with another address.
   m.ingest(a, { ...signed, id: 'gone', pointer: 'newer' }, true);
   assert.equal(store.usage(a.id).pending, 0);
+  const file = { ...signed, id: 'old', media: { name: 'b.jpg', mime: 'image/jpeg' } };
+  const again = (more: Partial<Message>, download: string) => {
+    store.run("UPDATE messages SET download=? WHERE id='old'", download);
+    m.ingest(a, { ...file, ...more }, true);
+    return [store.usage(a.id).pending, m.message(a, chat.id, 'old').pointer];
+  };
+  m.ingest(a, file);
+  assert.deepEqual(again({ pointer: 'signed' }, 'gone'), [0, 'signed']);
+  assert.deepEqual(again({ pointer: 'newer' }, 'gone'), [1, 'newer']);
+  // The phone and WhatsApp may disagree about the second of a message, and about how to name its author.
+  assert.deepEqual(again({ pointer: 'newest', at: file.at + 1000 }, 'failed'), [1, 'newest']);
+  store.run("UPDATE messages SET data=json_set(data,'$.mine',json('true'))");
+  const own = { pointer: 'own', at: file.at + 1000, mine: true, senderId: 'me' };
+  assert.deepEqual(again(own, 'failed'), [1, 'own']);
 });
 
 test('a backup made of links keeps its content and does not stop the pages', async (t) => {

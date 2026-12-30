@@ -66,3 +66,14 @@
 - Old WhatsApp files are asked from the phone one every ten seconds, in a queue that does not hold the others. The reason of a failure stays with the file. A file that a person asks for goes first. A file that the phone no longer has leaves the queue for good, and a phone that does not answer is left alone for a while.
 - Files no longer take the last space of the disk or of the quota. Before, one group with many large files could fill the disk, and then every account paused. Files now stop 256 MiB earlier and messages go on. A file above 20 MiB also waits while smaller ones still need the space.
 - Tested in Chromium at desktop and phone sizes with fake providers, including keyboard use, reloads, dropped connections and updates in the middle of reading, writing and choosing.
+
+## 1.6.1
+
+- An old WhatsApp file whose address expired is asked from the phone, as one that WhatsApp deleted already was. Before, it only failed, and most old files are in this case.
+- Many phones encrypt an old file again before they send it, with a key that they do not tell their linked devices. Only the phone can open such a file. It now counts as `gone` with this reason, instead of being asked again for days, and after ten of them in a row the phone is left alone. **Manage** says that these files may still open on the phone, and `attachments retry` with `--chat` asks for them again.
+- WhatsApp keeps a file for two weeks at least, so a newer one that it refuses is only tried again there. The phone is asked for it when a person wants it.
+- When the phone takes long to say that it no longer has a file, that counts too. Before, it was asked for the same file for weeks.
+- A file that was given up is asked for again when WhatsApp brings another address for it.
+- A message with the ID of an older one from somebody else no longer puts its file there.
+- A large file no longer waits for the space of small ones that the limit of their own account will not let in.
+- Tested with a synthetic WhatsApp server. The cases cover expired addresses, deleted files, copies with another key, late answers, damaged downloads and dropped connections.
