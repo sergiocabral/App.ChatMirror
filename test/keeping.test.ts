@@ -6,6 +6,7 @@ import path from 'node:path';
 import { setProfile } from '../src/core/access.ts';
 import {
   dayMs,
+  Gone,
   Later,
   PublicError,
   type Chat,
@@ -586,6 +587,20 @@ test('a file left out gets a new address without entering the queue', async (t) 
   assert.equal(m.message(account(), group.id, 'two').pointer, 'address of two');
 });
 
+test('what was given up and asked for again in a whole chat stays in the queue', async (t) => {
+  const { file, call, keep, serve, fetch, states } = await fixture(t, 'whatsapp');
+  const at = Date.now() - 5000;
+  await file(maya, 'one', { at, pointer: undefined });
+  serve(async () => {
+    throw new Gone('nobody has it');
+  });
+  await fetch();
+  await keep({ chat: maya.id, keep: 'text' });
+  assert.deepEqual(states(), { one: 'gone' });
+  await call('attachments.retry', { chat: maya.id });
+  await file(maya, 'one', { at });
+  assert.deepEqual(states(), { one: 'pending' });
+});
 test('an inbox has no choice, and a restricted profile only chooses for its chats', async (t) => {
   const { file, keep, call, usage } = await fixture(t);
   await file(team, 'one');
