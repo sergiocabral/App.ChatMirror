@@ -414,7 +414,7 @@ export class Api {
         return { account: a.id, requested: s.refetch(a, v.chat, v.message, v.limit) };
       case 'attachments.release':
         check(!chats || !v.kind, 'Choose some chats or one type of chat.');
-        return release(s.m, this.previews, owner, a, { chats, kind: v.kind, allowed }, v.confirmation);
+        return release(s.m, this.previews, owner, a, { chats, kind: v.kind }, v.confirmation);
       case 'sync.pause':
         await s.pause(a);
         break;

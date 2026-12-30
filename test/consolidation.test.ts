@@ -303,6 +303,8 @@ function live(t: test.TestContext) {
     message: { ...msg(chat, id), ...more },
     history: false,
   });
+  const file = (chat: string, id: string) =>
+    message(chat, id, { media: { name: id + '.jpg', mime: 'image/jpeg', size: 4 }, pointer: 'fake' });
   const saved = () => s.all<{ id: string }>('SELECT id FROM messages ORDER BY id').map((r) => r.id);
   const choices = () =>
     s
@@ -316,7 +318,7 @@ function live(t: test.TestContext) {
     );
     keys.close();
   };
-  return { s, m, a, keep, arrive, message, saved, choices, learn };
+  return { s, m, a, call, keep, arrive, message, file, saved, choices, learn };
 }
 test('while a person still has two conversations, one choice is for both', async (t) => {
   const { s, m, a, keep, arrive, message, saved, choices, learn } = live(t);
@@ -381,10 +383,23 @@ test('while a person still has two conversations, one choice is for both', async
   ]);
   assert.deepEqual(saved(), ['1', '2', '3', '9', 'c', 'f', 'h']);
 });
+test('of a person with two conversations, files only leave the one that somebody names', async (t) => {
+  const { m, a, call, arrive, file } = live(t);
+  const here = () => ['1', '2', '3'].map((id) => !!record(m.everywhere(a, id)[0]).media!.file);
+  arrive(file(phone, '1'), file(lid, '2'), file(lid, '3'));
+  const download = async () => Readable.from([Buffer.from('test')]);
+  for (let i = 0; i < 3; i++) await m.fetchOne(a, { download }, () => true);
+  assert.deepEqual(here(), [true, true, true]);
+  const still = (await call('chats.keep', { chat: phone, keep: 'text' })).here;
+  assert.deepEqual([still.files, still.bytes], [1, 4]);
+  const { files, confirmation } = await call('attachments.release', { chat: phone });
+  assert.equal(files, 1);
+  assert.equal((await call('attachments.release', { chat: phone, confirmation })).deleted, 1);
+  assert.deepEqual(here(), [false, true, true]);
+  assert.equal((await call('attachments.release', { chat: lid })).files, 2);
+});
 test('two conversations that turn out to be of one person only share what keeps more', async (t) => {
-  const { m, a, keep, arrive, message, choices, learn } = live(t);
-  const file = (chat: string, id: string) =>
-    message(chat, id, { media: { name: id + '.jpg', mime: 'image/jpeg', size: 10 }, pointer: 'fake' });
+  const { m, a, keep, arrive, message, file, choices, learn } = live(t);
   const state = (chat: string, id: string) => m.row(a, chat, id)?.download;
   const [first, second] = ['12025550177@s.whatsapp.net', '12025550178@s.whatsapp.net'];
   // What was left out under the other address enters the queue at once.

@@ -69,7 +69,7 @@ chatmirror attachments retry --account personal-tg --chat 12345 --message 42
 - `chats usage` shows the space of each type and of each chat, the largest first, with how many messages are yours. `missing` counts the files that are not here but may still come.
 - With `text`, files leave the queue and count as `skipped`, except the ones that you asked for one by one. After `everything` they enter it again, but WhatsApp only keeps files for some weeks.
 - With `nothing`, the first call only answers with a warning and a confirmation. After another choice, ChatMirror reads on Telegram what arrived in the meantime. WhatsApp sends each message once, so those are lost. A message that you send to such a chat keeps no copy here. If a device cannot open it and asks WhatsApp for it again, ChatMirror may no longer have it to send.
-- What is already here stays. The menu and the page offer to delete the files, and `attachments release` does the same in two steps, like any [cleanup](#local-cleanup). It never touches a chat that keeps everything. Telegram may send a deleted file again, while the chat still has it. WhatsApp does not.
+- What is already here stays. The menu and the page offer to delete the files, and `attachments release` does the same in two steps, like any [cleanup](#local-cleanup). It only reaches the chats that you name, and never one that keeps everything. Telegram may send a deleted file again, while the chat still has it. WhatsApp does not.
 
 ## Email inboxes
 

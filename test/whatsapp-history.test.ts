@@ -157,7 +157,7 @@ test('a phone that answers late leaves no hole', async (t) => {
 });
 
 test('a choice to keep nothing ends the questions about a chat, and another one goes on from there', async (t) => {
-  const { server, sessions, account, clients, saved } = await whatsapp(t);
+  const { server, store, sessions, account, clients, saved } = await whatsapp(t);
   const { chats, messages } = past('m', 330);
   for (const [i, message] of messages.entries()) message.messageTimestamp = now() - (i + 1) * 7200;
   // Another one waits for its turn.
@@ -170,7 +170,10 @@ test('a choice to keep nothing ends the questions about a chat, and another one 
   };
   server.phone = async (_, id) => {
     const from = messages.findIndex(({ key }) => key.id === id) + 1;
-    if (server.asked.length === 2) await keep('nothing');
+    if (server.asked.length === 2) {
+      await until(() => !store.one('SELECT 1 FROM arrivals'));
+      await keep('nothing');
+    }
     return { messages: messages.slice(from, from + 50) };
   };
   await sessions.connect(account());

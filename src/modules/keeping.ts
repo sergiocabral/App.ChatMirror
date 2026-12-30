@@ -19,7 +19,7 @@ export type Scope = { chats?: string[]; kind?: Kind; allowed?: string[] };
 // Without a choice of its own, a chat follows its type, and a type keeps everything.
 export type Choice = Keep | 'default';
 type Move = { chat: string; from: Keep; to: Keep };
-export type Plan = { scopes: string[]; choice: Choice; moves: Move[]; stops: boolean };
+export type Plan = { chats?: string[]; scopes: string[]; choice: Choice; moves: Move[]; stops: boolean };
 // Why a file that nobody asked for is not here.
 export const leftOut = 'not downloaded';
 
@@ -47,13 +47,12 @@ export function keepOf(s: Store, a: Account, chat: string, kind?: string | null)
   );
   return found?.keep ?? 'everything';
 }
-// A person may still have two conversations here, and one choice is for both.
-function people(s: Store, a: Account, chats: string[], allowed?: string[]) {
-  const all = new Set(chats);
-  for (const [one, other] of linked(a, chats))
-    if (canonical(s, a, one) !== canonical(s, a, other) && (!allowed || allowed.includes(other)))
-      all.add(other);
-  return all;
+// A person may still have two conversations here, and one choice is for both. These are the other ones.
+function twins(s: Store, a: Account, { chats = [], allowed }: Scope) {
+  return [...linked(a, chats)]
+    .filter(([one, other]) => canonical(s, a, one) !== canonical(s, a, other))
+    .map(([, other]) => other)
+    .filter((id) => !chats.includes(id) && (!allowed || allowed.includes(id)));
 }
 // Bind the addresses that the provider already knows. A problem here never holds a message back.
 export function relate(s: Store, a: Account, ids: Iterable<string>) {
@@ -86,8 +85,8 @@ function share(s: Store, a: Account, ids: string[]) {
   });
 }
 // The known chats in this scope, or all of them.
-export function within(s: Store, a: Account, { chats, kind, allowed }: Scope) {
-  const wanted = chats && people(s, a, chats, allowed),
+export function within(s: Store, a: Account, { chats, kind }: Scope, others: string[] = []) {
+  const wanted = chats && new Set([...chats, ...others]),
     known = chosen(s, a.id);
   const found = s
     .all<{ chat: string; kind: string | null }>('SELECT chat,kind FROM chats WHERE account=?', a.id)
@@ -98,33 +97,40 @@ export function within(s: Store, a: Account, { chats, kind, allowed }: Scope) {
   return found;
 }
 export function plan(s: Store, a: Account, scope: Scope, choice: Choice): Plan {
-  const { chats, kind, allowed } = scope;
+  const { chats, kind } = scope;
   check(a.provider !== 'email', 'An inbox is always copied whole.');
   check(!chats?.length !== !kind, 'Choose some chats or one type of chat.');
   check(!kind || offered[a.provider].includes(kind), providerNames[a.provider] + ' has no such chats.');
-  const known = chosen(s, a.id);
-  const moves = within(s, a, scope).map(({ chat, type }) => ({
+  const known = chosen(s, a.id),
+    others = twins(s, a, scope);
+  const moves = within(s, a, scope, others).map(({ chat, type }) => ({
     chat,
     from: known.get(chat) ?? known.get(type) ?? 'everything',
     to: choice === 'default' ? ((chats && known.get(type)) ?? 'everything') : choice,
   }));
   const stops = choice === 'nothing' || moves.some((m) => m.to === 'nothing');
-  return { scopes: chats ? [...people(s, a, chats, allowed)] : [kind!], choice, moves, stops };
+  return { chats, scopes: chats ? [...chats, ...others] : [kind!], choice, moves, stops };
 }
-export function choose(s: Store, a: Account, { scopes, choice, moves }: Plan) {
+// Also tells what is still here from chats that keep no files. Only the ones that the person named count.
+export function choose(s: Store, a: Account, { chats, scopes, choice, moves }: Plan) {
   return s.tx(() => {
     for (const scope of scopes)
       if (choice === 'default') s.run('DELETE FROM keeping WHERE account=? AND scope=?', a.id, scope);
       else s.run('INSERT OR REPLACE INTO keeping VALUES(?,?,?)', a.id, scope, choice);
-    return align(
-      s,
-      a,
-      moves.map((m) => m.chat),
-    );
+    const all = moves.map((m) => m.chat);
+    const files = align(s, a, all);
+    const without = (chats ?? all).filter((chat) => keepOf(s, a, chat) !== 'everything');
+    const here = s.one<Files>(
+      `SELECT count(*) files,coalesce(sum(bytes),0) bytes FROM messages
+ WHERE account=? AND bytes>0 AND chat IN (SELECT value FROM json_each(?))`,
+      a.id,
+      JSON.stringify(without),
+    )!;
+    return { ...files, here };
   });
 }
 type Files = { files: number; bytes: number };
-// Make the queue of these chats follow what they keep. Also tells what is still here from chats that keep no files.
+// Make the queue of these chats follow what they keep.
 export function align(s: Store, a: Account, chats: string[]) {
   const all = chats.filter((chat) => keepOf(s, a, chat) === 'everything'),
     whole = new Set(all),
@@ -141,12 +147,6 @@ export function align(s: Store, a: Account, chats: string[]) {
       'skipped',
       `json_set(data,'$.media.error','${leftOut}')`,
     ),
-    here: s.one<Files>(
-      `SELECT count(*) files,coalesce(sum(bytes),0) bytes FROM messages
- WHERE account=? AND bytes>0 AND chat IN (SELECT value FROM json_each(?))`,
-      a.id,
-      JSON.stringify(others),
-    )!,
   };
   s.run(
     'DELETE FROM attempts WHERE account=? AND tries>=0 AND chat IN (SELECT value FROM json_each(?))',
