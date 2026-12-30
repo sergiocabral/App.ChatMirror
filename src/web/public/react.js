@@ -25,11 +25,14 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   note.role = 'status';
   // What the conversation takes, the message in front and whether all of the emojis show.
   let taken, now, whole;
-  // Where they are, and since when.
-  let spot, since;
+  // Where they are, since when, and when the press under way began.
+  let spot, since, down;
   const isOpen = () => box.matches(':popover-open');
-  // Telegram Premium allows more than one.
-  const own = () => (find(now.id)?.reactions ?? []).filter(isOwn).map((r) => face(r.emoji));
+  // Telegram Premium allows more than one. A star that was paid for cannot be taken back.
+  const own = () =>
+    (find(now.id)?.reactions ?? [])
+      .filter((r) => isOwn(r) && !r.emoji.startsWith('paid:'))
+      .map((r) => face(r.emoji));
 
   const other = input('text', 'Another emoji');
   other.ariaLabel = 'Another emoji';
@@ -41,11 +44,11 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   // What stays when an own one leaves. Only one can be sent from here, so more than that leave together.
   function without(emoji) {
     const others = own().filter((one) => one !== emoji);
-    return others.length === 1 && others[0] !== 'Custom' ? others[0] : 'none';
+    return others.length === 1 && taken.emojis.includes(others[0]) ? others[0] : 'none';
   }
   function press(emoji) {
     // It may have come just now under a finger, or a key, that was meant for something else.
-    if (performance.now() - since < 250) return;
+    if ((down ?? performance.now()) - since < 250) return;
     return choose(own().includes(emoji) ? without(emoji) : emoji);
   }
   function option(emoji, title) {
@@ -95,6 +98,8 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
     whole = true;
     draw();
     place();
+    // The second press of two may take half a second.
+    since = performance.now() + 250;
     start();
   }
   // Tab stops once at the emojis. The arrows go from one to the next.
@@ -105,6 +110,13 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
   box.addEventListener('focusin', ({ target }) => {
     if (target.matches('.emoji')) for (const b of each()) b.tabIndex = b === target ? 0 : -1;
   });
+  // A slow finger was there before it lifts. A key and a screen reader only have the click.
+  box.onpointerdown = () => {
+    down = performance.now();
+  };
+  box.onclick = () => {
+    down = undefined;
+  };
   box.onkeydown = (e) => {
     // The key that opened them may still be down.
     if (e.repeat && e.key === 'Enter') return e.preventDefault();
@@ -135,12 +147,14 @@ export function reactionPicker({ account, chat, label, find, anchor, within, don
     const { offsetWidth: width, offsetHeight: height } = box,
       bubble = b.closest('article').getBoundingClientRect();
     // A new reaction pushes the button aside and makes the message taller, and the emojis stay.
-    now.x ??= smile.left + smile.width / 2;
-    now.tall ??= bubble.height;
-    // What the person writes with stays free. Above, the message can still be read, unless it is a long one.
+    if (now.wide !== innerWidth)
+      Object.assign(now, { wide: innerWidth, x: smile.left + smile.width / 2, tall: bubble.height });
     const below = smile.bottom + 6,
       above = bubble.bottom - now.tall - height - 6;
-    const top = below + height + 8 <= view.bottom ? below : above >= 8 ? above : smile.top - height - 6;
+    // Above, the message can still be read, unless it is a long one. What the person writes with stays free,
+    // but the whole list may cover it when there is no room above.
+    const end = whole && above < 8 ? innerHeight : view.bottom;
+    const top = below + height + 8 <= end ? below : above >= 8 ? above : smile.top - height - 6;
     const left = Math.min(now.x - width / 2, innerWidth - width - 8);
     box.style.top = Math.max(8, Math.min(top, innerHeight - height - 8)) + 'px';
     box.style.left = Math.max(8, left) + 'px';

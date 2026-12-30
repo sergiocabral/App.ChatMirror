@@ -107,7 +107,7 @@ chatmirror messages react --account personal-wa --chat 12345 --message 42 --emoj
 chatmirror messages react --account personal-wa --chat 12345 --message 42 --emoji none
 ```
 
-- You have one reaction on each message. Another emoji takes its place and `none` removes it. On the page, so does choosing the same one again. Telegram Premium allows several, but one sent from here replaces them all, and `none` removes them all. On the page, removing one of two keeps the other, unless that one is custom.
+- You have one reaction on each message. Another emoji takes its place and `none` removes it. On the page, so does choosing the same one again. Telegram Premium allows several, but one sent from here replaces them all, and `none` removes them all. On the page, removing one of two keeps the other, unless that one is custom. A star that you paid for always stays.
 - WhatsApp takes any emoji. On Telegram each chat has its own list, and only those are offered. A custom emoji of Telegram shows as `Custom` on the page and cannot be chosen.
 - A reaction shows here once the provider accepts it. A refusal says why. When nobody confirms it, try again, because repeating a reaction never doubles it.
 - Only a message in the archive can take one. Emails, deleted messages, messages without their text after a cleanup, WhatsApp channels and the Saved Messages of Telegram, where a reaction is a tag, take none. In a WhatsApp group, neither does a message whose author is not known yet.

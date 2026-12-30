@@ -258,7 +258,10 @@ export async function menu(api: Api) {
     const at = { account: a.id, chat: row.chat.id };
     const { emojis } = (await call('chats.reactions', at)) as { emojis: string[] };
     if (!emojis.length) return console.log('This chat takes no reactions from here.');
-    const own = row.reactions?.some((r) => r.actors.some((actor) => actor.id === 'me'));
+    // A star that was paid for cannot be taken back.
+    const own = row.reactions?.some(
+      (r) => !r.emoji.startsWith('paid:') && r.actors.some((actor) => actor.id === 'me'),
+    );
     for (let shown = emojis.slice(0, 6); ; shown = emojis) {
       const more = shown.length < emojis.length;
       console.log(emojiLines(shown));

@@ -436,6 +436,10 @@ test('the menu reacts and replies to a message by its number, and leaves it alon
     add('team', 't1', 'Release', 30);
     add('quiet', 'q1', 'News', 40);
     add('ana@example.com', 'e1', 'Agenda', 50, 'inbox');
+    sessions.m.react(store.account('demo'), 'team', 't1', {
+      ...{ type: 'snapshot', observedAt: Date.now() },
+      reactions: [{ emoji: 'paid:⭐', count: 1, actors: [{ id: 'me' }] }],
+    });
     for (const a of store.accounts()) await sessions.m.flushAll(a);
     await menu(new Api(sessions));
     console.log('KEPT ' + JSON.stringify(sessions.m.message(store.account('demo'), 'ana', 'm25').reactions));
@@ -497,9 +501,9 @@ test('the menu reacts and replies to a message by its number, and leaves it alon
   const found = run('m', 'demo', 'f', 'text 14', 'r', '1', 'On my way', '', 'y', 'r', '1', '', note, 'y');
   assert.match(found, /Search · text 14 · UTC\n\n 1  2026-01-02 12:14 · Ana\n    ana · m14\n/);
   assert.deepEqual(did(found), ['SENT ana m14 On my way undefined', 'SENT ana m14  note.txt']);
-  // The six at hand come from what the chat takes.
+  // The six at hand come from what the chat takes. A star that was paid for is not one to remove.
   const team = run('m', 'demo', 'v', 'team', 'e', '1', '2');
-  assert.match(team, /Message \[1\]: .*\[1\] 👍  \[2\] 🔥\n\[Enter\] Cancel/);
+  assert.match(team, /⭐[\s\S]*Message \[1\]: .*\[1\] 👍  \[2\] 🔥\n\[Enter\] Cancel/);
   assert.deepEqual(did(team), ['REACTED team t1 🔥']);
   assert.match(run('m', 'demo', 'v', 'quiet', 'e', '1'), /This chat takes no reactions from here\./);
   // An inbox never sends.

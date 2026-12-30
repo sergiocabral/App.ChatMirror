@@ -605,6 +605,11 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   await page.keyboard.press('Enter');
   await emoji('More').press('Enter');
   assert.equal(await focused(), '❤️');
+  // The second of two slow presses would take the own one away.
+  await page.waitForTimeout(350);
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.deepEqual(sent, ['m54 ❤️']);
   await page.keyboard.press('ArrowDown');
   assert.equal(await focused(), '😁');
   await page.keyboard.press('Escape');
@@ -614,7 +619,10 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
   assert.equal(await box.isVisible(), false);
   await button(last).click();
   await button('Here’s the preview').click();
-  await pick('🙏');
+  await emoji('More').click();
+  // A screen reader presses without a pointer and without a key.
+  await page.waitForTimeout(550);
+  await emoji('🙏').dispatchEvent('click');
   await chips('Here’s the preview').filter({ hasText: '🙏 1' }).waitFor();
   // Nothing to react to in a deleted message, and some chats take no reactions.
   await button(last).focus();
@@ -632,7 +640,7 @@ test('a reaction is put, changed and taken away, also from the keyboard', async 
 
 test('the emojis are the ones that the chat takes, and fit on a phone beside their message', async (t) => {
   const { page, errors, chats, contact, hooks } = await open(t, phone);
-  const { box, emoji, pick, sent, button, chips } = reactions(page);
+  const { box, emoji, pick, still, sent, button, chips } = reactions(page);
   const asked: string[] = [];
   page.on('request', (r) => {
     const { op, args } = r.postDataJSON() ?? {};
@@ -692,13 +700,14 @@ test('the emojis are the ones that the chat takes, and fit on a phone beside the
       reactions: [
         { emoji: 'custom:12345', count: 2, actors: mine },
         { emoji: '❤', count: 1300, actors: mine },
+        { emoji: 'paid:⭐', count: 5, actors: mine },
       ],
     });
   both('m54');
   both('m53');
   await round(page);
-  await chips(last).nth(1).waitFor();
-  assert.deepEqual(await chips(last).allTextContents(), ['Custom 2', '❤️ 1,300']);
+  await chips(last).nth(2).waitFor();
+  assert.deepEqual(await chips(last).allTextContents(), ['Custom 2', '❤️ 1,300', '⭐ 5']);
   await button(last).tap();
   assert.deepEqual(await box.locator('[aria-pressed=true]').allTextContents(), ['❤️', 'Custom']);
   assert.ok(await emoji('Custom').evaluate((b) => b.scrollWidth <= b.clientWidth));
@@ -719,6 +728,30 @@ test('the emojis are the ones that the chat takes, and fit on a phone beside the
   await feed.evaluate((n) => n.scrollBy(0, -900));
   await page.waitForTimeout(100);
   await inside();
+  // A finger that was already down when its emoji changed chooses nothing.
+  await page.keyboard.press('Escape');
+  await feed.evaluate((n) => (n.scrollTop = n.scrollHeight));
+  await button('Could you bring').tap();
+  await emoji('🙏').waitFor();
+  await still();
+  const chosen = sent.length;
+  const { x, y: top, width: side } = (await emoji('🙏').boundingBox())!;
+  const finger = await page.context().newCDPSession(page);
+  const down = [{ x: x + side / 2, y: top + side / 2 }];
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: down });
+  hooks.weekend!.react('room-3', 'm52', {
+    ...{ type: 'actor', actor: { id: 'me', at: Date.now() }, emoji: '🎉', observedAt: Date.now() },
+  });
+  await emoji('🎉').waitFor();
+  await still();
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(100);
+  assert.deepEqual([sent.length, await box.isVisible()], [chosen, true]);
+  // The whole list has no room above this message, and does not cover it either.
+  await emoji('More').tap();
+  const smile = (await button('Could you bring').boundingBox())!;
+  assert.ok((await inside()).y >= smile.y + smile.height);
+  await page.keyboard.press('Escape');
   // An own one from outside of them hides none, also when there are only six.
   await page.getByRole('button', { name: 'Back to chats' }).tap();
   const emojis = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
@@ -731,6 +764,17 @@ test('the emojis are the ones that the chat takes, and fit on a phone beside the
   await button('Archive needle').tap();
   await emoji('More').tap();
   assert.deepEqual(await box.locator('.emoji').allTextContents(), [...emojis, 'Custom']);
+  // A phone that turns takes them along with their button.
+  await button('Archive needle').tap();
+  await box.waitFor({ state: 'hidden' });
+  await button('Archive needle').tap();
+  const beside = async () => {
+    const [b, smile] = [(await box.boundingBox())!, (await button('Archive needle').boundingBox())!];
+    return b.x + b.width / 2 - smile.x - smile.width / 2;
+  };
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.waitForTimeout(100);
+  assert.ok(Math.abs(await beside()) < 2);
   assert.deepEqual(errors, []);
 });
 
@@ -804,6 +848,7 @@ test('a slow or refused reaction never touches what the person does next', async
   // A refusal says why, and leaves everything as it was.
   await button(last).click();
   await emoji('More').click();
+  await page.waitForTimeout(250);
   await pick('💩');
   await toast.getByText('This chat does not take this reaction.').waitFor();
   assert.ok(await box.isVisible());
