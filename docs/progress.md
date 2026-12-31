@@ -103,7 +103,7 @@
 ## 1.9.0
 
 - Windows, other systems and a Node.js too old to read the program now get the reason and what to do, before anything loads or any file is created. Tested on real old versions of Node.js and on Windows.
-- It also opens on a Mac, with a notice that each version is tested on Linux only. The whole suite passed there once, for this version. The path of the control socket is shorter there, and the error now says so.
+- It also opens on a Mac, with a notice that each version is tested on Linux only. The whole suite passed there once, before the last changes to `npm run destroy`. The path of the control socket is shorter there, and the error now says so.
 - The opening and the headless start show the real path of the messages and of the logins, also as Windows writes it under WSL. Each account shows its folder.
 - `npm run destroy` erases everything from the computer after one confirmation. Outside the folder of the program, it only erases names that ChatMirror writes, checks that each one is gone and lists what stays. Tested in a real terminal without a network, with the app open, a service that restarts it, a frozen process, an unreadable database, a full disk, folders without permission, links, files that ChatMirror did not make, another installation, a program that writes there meanwhile and a cut halfway. The sign-out was tested against simulated servers only.
 - A sign-out from WhatsApp now waits until the connection ends, so that it is not lost when the process ends right after. If WhatsApp does not answer, ChatMirror no longer says that it signed out.
