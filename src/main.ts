@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { home } from './core/disk.ts';
 import { Store } from './core/store.ts';
 import { Sessions } from './core/sessions.ts';
@@ -45,6 +46,8 @@ async function run() {
   const headless = args[0] === '--headless';
   let api: Api;
   const server = await listen(() => api);
+  // A library copies there what it sends. In the private folder, nothing outlives a sudden end.
+  process.env.TMPDIR = path.join(home(), 'uploads');
   const store = new Store();
   const sessions = new Sessions(store);
   api = new Api(sessions);
@@ -54,10 +57,13 @@ async function run() {
   const quit = () => signal.resolve();
   for (const event of ['SIGINT', 'SIGHUP', 'SIGTERM'] as const) process.on(event, quit);
   api.quit = () => {
+    const app = { pid: process.pid, headless };
+    // The main program of a container would also end whoever asks.
+    if (app.pid === 1) return app;
     // The answer leaves first.
     setImmediate(quit);
     if (!headless) console.log('\nClosed by another command.');
-    return { pid: process.pid, headless };
+    return app;
   };
   try {
     sessions.boot();

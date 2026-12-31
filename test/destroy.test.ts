@@ -9,8 +9,9 @@ import { setProfile } from '../src/core/access.ts';
 import { home, real, sessionDir } from '../src/core/disk.ts';
 import type { Account, Factory, Message, Provider } from '../src/core/model.ts';
 import { Store } from '../src/core/store.ts';
-import { destroy, remove } from '../src/interfaces/destroy.ts';
-import { running } from '../src/interfaces/ipc.ts';
+import { destroy } from '../src/interfaces/destroy.ts';
+import { listen, running } from '../src/interfaces/ipc.ts';
+import { survey } from '../src/modules/erase.ts';
 import { Mirror } from '../src/modules/mirror.ts';
 import { telegram } from './telegram-server.ts';
 import { until } from './until.ts';
@@ -38,6 +39,7 @@ function place(t: test.TestContext) {
   });
   return { tmp, person, program };
 }
+const logins = { whatsapp: 'auth.sqlite', telegram: 'app.json', email: 'login.json' };
 // Accounts with a login, a message and a file, as a synchronization leaves them.
 function fill(accounts: [id: string, provider: Provider, root?: string][]) {
   const store = new Store();
@@ -53,20 +55,25 @@ function fill(accounts: [id: string, provider: Provider, root?: string][]) {
     };
     mirror.ingest(a, message, false);
     while (mirror.flush(a));
+    const files = path.join(a.root, garden(a.root), 'attachments');
+    fs.mkdirSync(files);
+    fs.writeFileSync(path.join(files, 'a'.repeat(24) + '-photo.jpg'), 'Private words');
     fs.mkdirSync(sessionDir(id), { recursive: true });
-    fs.writeFileSync(path.join(sessionDir(id), 'login'), 'secret');
+    fs.writeFileSync(path.join(sessionDir(id), logins[provider]), 'secret');
   }
   const roots = Object.fromEntries(store.accounts().map((a) => [a.id, a.root]));
   store.close();
   return roots;
 }
+// The folder of the only conversation.
+const garden = (root: string) => fs.readdirSync(root).find((name) => name.startsWith('Garden'))!;
 // Providers that only write down what was asked of them.
 function provider(
   start: (a: Account, hooks: Parameters<Factory>[2]) => void | Promise<void> = (_, h) => h.ready('x'),
 ) {
   const events: string[] = [];
   const create: Factory = async (a, dir, hooks) => {
-    assert.equal(fs.readFileSync(path.join(dir, 'login'), 'utf8'), 'secret');
+    assert.equal(fs.readFileSync(path.join(dir, logins[a.provider]), 'utf8'), 'secret');
     const refuse = async () => {
       throw Error('not requested');
     };
@@ -111,12 +118,18 @@ const traces = (dir: string) =>
 
 test('one confirmation signs out and leaves nothing of ChatMirror', async (t) => {
   const { person, program } = place(t);
-  fill([
+  const { 'personal-wa': root } = fill([
     ['personal-wa', 'whatsapp'],
     ['personal-tg', 'telegram'],
     ['personal-mail', 'email'],
   ]);
   setProfile('reader', { accounts: ['*'], chats: {}, permissions: ['read'] });
+  // What an interruption and a file manager leave.
+  for (const dir of [root, path.join(root, garden(root)), home(), sessionDir('personal-tg')])
+    for (const name of ['.cm-stage-1', '.part-2', '.DS_Store', '._a'])
+      fs.writeFileSync(path.join(dir, name), 'Private words');
+  for (const name of [`${'0'.repeat(36)}.part`, 'image3EB00123456789ABCDEF01-original'])
+    fs.writeFileSync(path.join(home(), 'uploads', name), 'Private words');
   assert.match(traces(person), /ChatMirror/);
   const { events, create } = provider();
   const { done, text } = await press('destroy', { program, create });
@@ -208,19 +221,78 @@ test('the real providers leave a simulated server, and give up on one that is go
   }
 });
 
-test('a database that cannot be read does not protect the messages', async (t) => {
+test('a request to leave that did not arrive is not taken for one that did', async (t) => {
+  const { program } = place(t);
+  const wa = await whatsapp(t);
+  const create: Factory = (a, dir, hooks) => {
+    // From here on, the server receives nothing.
+    const ready = (identity: string) => {
+      wa.server.link!.ws._socket.pause();
+      hooks.ready(identity);
+    };
+    const get = (all: typeof hooks, name: keyof typeof hooks) => (name === 'ready' ? ready : all[name]);
+    return wa.sessions.factory(a, dir, new Proxy(hooks, { get } as ProxyHandler<typeof hooks>));
+  };
+  const { text } = await press('DESTROY', { program, create, limit: 4000 });
+  assert.equal(wa.server.left, false);
+  assert.match(text, /could not sign out[^]+Linked devices/);
+});
+
+test('without its database, the logins still tell the accounts', async (t) => {
+  for (const broken of [true, false]) {
+    const { person, program } = place(t);
+    fill([
+      ['personal-wa', 'whatsapp'],
+      ['personal-tg', 'telegram'],
+      ['personal-mail', 'email'],
+    ]);
+    for (const extra of ['', '-wal', '-shm'])
+      fs.rmSync(path.join(home(), 'database.sqlite' + extra), { force: true });
+    if (broken) fs.writeFileSync(path.join(home(), 'database.sqlite'), 'broken');
+    const { events, create } = provider();
+    const { done, text } = await press('DESTROY', { program, create });
+    assert.equal(done, false);
+    assert.match(text, /personal-wa +WhatsApp +messages not counted\n/);
+    assert.match(text, /database cannot be read/);
+    assert.match(
+      text,
+      /Erased, except what follows[^]+If you chose another folder for an account, erase that/,
+    );
+    assert.match(text, /revoke it/);
+    assert.deepEqual(events.filter((e) => e.startsWith('logout')).sort(), [
+      'logout personal-tg',
+      'logout personal-wa',
+    ]);
+    assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  }
+});
+
+test('without its database, a login also tells its folder in a place that the person chose', async (t) => {
   const { person, program } = place(t);
+  process.env.CHATMIRROR_HOME = path.join(person, 'private');
+  fs.mkdirSync(home(), { mode: 0o700 });
+  const settings = { reserveBytes: 0, mirror: path.join(person, 'chats') };
+  fs.writeFileSync(path.join(home(), 'settings.json'), JSON.stringify(settings));
   fill([['personal-wa', 'whatsapp']]);
-  fs.writeFileSync(path.join(home(), 'database.sqlite'), 'broken');
+  for (const name of fs.readdirSync(home()).filter((name) => name.startsWith('database')))
+    fs.rmSync(path.join(home(), name));
+  await press('DESTROY', { program, create: provider().create });
+  // Only the place itself, which may not be of ChatMirror.
+  assert.deepEqual(fs.readdirSync(person).sort(), ['chats', 'thesis.txt']);
+  assert.deepEqual(fs.readdirSync(path.join(person, 'chats')), []);
+});
+
+test('a full disk or a folder that only allows reading still shows the accounts', async (t) => {
+  place(t);
+  fill([['personal-wa', 'whatsapp']]);
+  // SQLite cannot write its own files beside the database there.
   for (const extra of ['-wal', '-shm'])
     fs.rmSync(path.join(home(), 'database.sqlite' + extra), { force: true });
-  const { events, create } = provider();
-  const { text } = await press('DESTROY', { program, create });
-  assert.match(text, /database cannot be read/);
-  assert.match(text, /Linked devices and remove this computer \(your accounts\)/);
-  assert.match(text, /If you chose another folder for an account, erase it yourself/);
-  assert.deepEqual(events, []);
-  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  fs.chmodSync(home(), 0o500);
+  const { accounts, readable } = survey();
+  fs.chmodSync(home(), 0o700);
+  assert.equal(readable, true);
+  assert.deepEqual(accounts, [{ id: 'personal-wa', provider: 'whatsapp', messages: 1, login: true }]);
 });
 
 test('what ChatMirror did not make stays, wherever it is', async (t) => {
@@ -232,29 +304,60 @@ test('what ChatMirror did not make stays, wherever it is', async (t) => {
     ['personal-wa', 'whatsapp'],
     ['work-tg', 'telegram', path.join(disk, 'work-tg')],
   ]);
-  // A link leaves without what it points to, and so does a folder without the mark.
-  fs.symlinkSync(path.join(disk, 'photos'), path.join(roots['personal-wa'], 'photos'));
-  fs.symlinkSync(path.join(disk, 'photos/a.jpg'), path.join(home(), 'uploads', 'a.jpg'));
-  fs.mkdirSync(path.join(person, 'ChatMirror/WhatsApp/holiday'));
-  fs.writeFileSync(path.join(person, 'ChatMirror/WhatsApp/holiday/plan.txt'), 'mine');
-  // The mark on a link is not enough.
-  fs.symlinkSync(path.join(disk, 'elsewhere'), path.join(person, 'ChatMirror/Telegram'));
+  // Files of the person everywhere, some with names that are almost like those of ChatMirror.
+  const chat = garden(roots['personal-wa']);
+  const others = [
+    path.join(roots['personal-wa'], 'notes.txt'),
+    path.join(roots['personal-wa'], 'trip-2026-01-02/2026-01-02.md'),
+    path.join(roots['personal-wa'], 'backup-2026010203/2026-01.md'),
+    path.join(roots['personal-wa'], chat, 'summary.md'),
+    path.join(roots['personal-wa'], chat, 'attachments/scan.pdf'),
+    path.join(roots['work-tg'], 'plan.odt'),
+    path.join(person, 'ChatMirror/holiday.txt'),
+    path.join(person, 'ChatMirror/WhatsApp/holiday/plan.txt'),
+    path.join(home(), 'backup.zip'),
+    path.join(home(), 'sessions/personal-wa/diary.txt'),
+    path.join(home(), 'uploads/song.mp3'),
+  ];
+  for (const file of others) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, 'mine');
+  }
+  // Neither does a link go, nor what is behind it, even with a signature.
+  const links = [path.join(roots['personal-wa'], 'photos'), path.join(person, 'ChatMirror/Telegram')];
   fs.mkdirSync(path.join(disk, 'elsewhere/other'), { recursive: true });
   fs.writeFileSync(path.join(disk, 'elsewhere/other/.chatmirror.json'), '{}');
-  const { text } = await press('DESTROY', { program, create: provider().create });
+  fs.symlinkSync(path.join(disk, 'photos'), links[0]);
+  fs.symlinkSync(path.join(disk, 'elsewhere'), links[1]);
+  const { done, text } = await press('DESTROY', { program, create: provider().create });
+  // Nothing of ChatMirror is there.
+  assert.equal(done, true);
+  assert.throws(() => traces(tmp));
+  const files = contents(tmp).filter((line) => !line.endsWith(' '));
   assert.deepEqual(
-    contents(disk).filter((line) => !line.endsWith(' ')),
+    files,
     [
-      path.join(disk, 'elsewhere/other/.chatmirror.json') + ' ' + btoa('{}'),
-      path.join(disk, 'photos/a.jpg') + ' ' + btoa('photo'),
-    ],
+      ...[...others, path.join(person, 'thesis.txt')].map((file) => file + ' ' + btoa('mine')),
+      ...links.map((file) => file + ' link'),
+      ...[disk + '/elsewhere', links[1]].map((dir) => dir + '/other/.chatmirror.json ' + btoa('{}')),
+      ...[disk + '/photos', links[0]].map((dir) => dir + '/a.jpg ' + btoa('photo')),
+    ].sort(),
   );
-  assert.deepEqual(fs.readdirSync(person).sort(), ['ChatMirror', 'thesis.txt']);
-  assert.equal(fs.readFileSync(path.join(person, 'ChatMirror/WhatsApp/holiday/plan.txt'), 'utf8'), 'mine');
-  assert.ok(!fs.existsSync(roots['personal-wa']));
   assert.match(text, new RegExp(`${roots['work-tg']} +messages and files`));
-  assert.match(text, new RegExp(`does not recognize:\n  ${path.join(person, 'ChatMirror')}\n`));
-  assert.doesNotMatch(text, /Everything is erased/);
+  assert.match(text, /Everything is erased\.\n\nThese stay, because ChatMirror does not recognize them:\n/);
+  assert.match(text, /\n  and 8 others\n/);
+});
+
+test('each file that stays is named once, and an account in a folder of the person takes only its own', async (t) => {
+  const { person, program } = place(t);
+  const documents = path.join(person, 'Documents');
+  fill([['personal-wa', 'whatsapp', documents]]);
+  fs.mkdirSync(path.join(documents, 'taxes'));
+  fs.writeFileSync(path.join(documents, 'taxes/2025.pdf'), 'mine');
+  const { text } = await press('DESTROY', { program, create: provider().create });
+  assert.deepEqual(fs.readdirSync(person).sort(), ['Documents', 'thesis.txt']);
+  assert.deepEqual(fs.readdirSync(documents, { recursive: true }).sort(), ['taxes', 'taxes/2025.pdf']);
+  assert.match(text, new RegExp(`does not recognize them:\n  ${documents}/taxes\n$`));
 });
 
 test('another private folder spares a second installation and unknown files', async (t) => {
@@ -265,12 +368,51 @@ test('another private folder spares a second installation and unknown files', as
   const { 'demo-tg': demo } = fill([['demo-tg', 'telegram', path.join(person, 'demo-files')]]);
   fs.writeFileSync(path.join(person, 'demo/notes.txt'), 'mine');
   const { text } = await press('DESTROY', { program, create: provider().create });
-  assert.doesNotMatch(text, /personal-wa|ana\/ChatMirror/);
+  assert.doesNotMatch(text, /personal-wa +WhatsApp/);
+  for (const dir of [kept, path.join(person, '.chatmirror')]) {
+    assert.match(text, new RegExp(`${dir} +maybe of another ChatMirror, so it stays\n`));
+    assert.match(text, new RegExp(`another ChatMirror, so they stay:\n(  .+\n)*  ${dir}\n`));
+  }
   assert.deepEqual(contents(path.join(person, '.chatmirror')), first);
   assert.ok(fs.existsSync(path.join(kept, '.chatmirror.json')));
   assert.ok(!fs.existsSync(demo));
   assert.deepEqual(fs.readdirSync(path.join(person, 'demo')), ['notes.txt']);
-  assert.match(text, new RegExp(`does not recognize:\n  ${path.join(person, 'demo')}\n`));
+  assert.match(text, new RegExp(`does not recognize them:\n  ${path.join(person, 'demo/notes.txt')}\n`));
+});
+
+test('folders of messages in a place that serves others too stay and are named', async (t) => {
+  const { tmp, person, program } = place(t);
+  const share = path.join(tmp, 'share');
+  // Another computer keeps its messages in the same place.
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'other');
+  const other = fill([['bruno-wa', 'whatsapp', path.join(share, 'WhatsApp/bruno-wa')]])['bruno-wa'];
+  delete process.env.CHATMIRROR_HOME;
+  fs.mkdirSync(home());
+  fs.writeFileSync(path.join(home(), 'settings.json'), JSON.stringify({ reserveBytes: 0, mirror: share }));
+  fs.chmodSync(home(), 0o700);
+  const { 'personal-wa': own } = fill([['personal-wa', 'whatsapp']]);
+  // The person exchanged two folders, so this one has the signature of another account.
+  const { 'work-wa': swapped } = fill([['work-wa', 'whatsapp']]);
+  fs.writeFileSync(path.join(swapped, '.chatmirror.json'), '{"version":1,"account":"of-another","cuts":{}}');
+  const before = [...contents(other), ...contents(swapped)];
+  const { done, text } = await press('DESTROY', { program, create: provider().create });
+  assert.equal(done, false);
+  assert.ok(!fs.existsSync(own));
+  assert.deepEqual([...contents(other), ...contents(swapped)], before);
+  assert.match(text, new RegExp(`${other} +maybe of another ChatMirror, so it stays\n`));
+  assert.match(text, new RegExp(`another ChatMirror, so they stay:\n  ${swapped}\n  ${other}\n`));
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+});
+
+test('a folder that ChatMirror never used is refused', async (t) => {
+  const { person, program } = place(t);
+  process.env.CHATMIRROR_HOME = path.join(person, 'site');
+  for (const name of ['sessions', 'uploads']) fs.mkdirSync(path.join(home(), name), { recursive: true });
+  fs.writeFileSync(path.join(home(), 'uploads/logo.png'), 'mine');
+  fs.writeFileSync(path.join(home(), 'settings.json'), '{"theme":"dark"}');
+  const before = contents(person);
+  await assert.rejects(press('DESTROY', { program }), /never used [^ ]+site\. Correct CHATMIRROR_HOME/);
+  assert.deepEqual(contents(person), before);
 });
 
 test('folders that the database forgot are listed and leave too, and so do links to them', async (t) => {
@@ -281,9 +423,14 @@ test('folders that the database forgot are listed and leave too, and so do links
     fs.symlinkSync(path.join(tmp, 'disk', name), path.join(person, name));
   }
   fill([['old-wa', 'whatsapp']]);
-  fs.rmSync(path.join(home(), 'database.sqlite'));
-  const { text } = await press('DESTROY', { program, create: provider().create });
-  assert.match(text, /old-wa +WhatsApp +not in this database/);
+  fs.rmSync(home(), { recursive: true });
+  const { done, text } = await press('DESTROY', { program, create: provider().create });
+  assert.match(text, /old-wa +WhatsApp +messages without a login\n/);
+  assert.match(text, /If another ChatMirror uses them, cancel and set its CHATMIRROR_HOME/);
+  // Its login may still work somewhere.
+  assert.equal(done, false);
+  assert.match(text, /erase its private folder too:\n  old-wa\n/);
+  assert.match(text, /Linked devices and remove this computer \(old-wa\)/);
   assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
   assert.deepEqual(fs.readdirSync(path.join(tmp, 'disk')), []);
 });
@@ -302,7 +449,8 @@ for (const mount of [false, true])
     store.close();
     fs.renameSync(disk, path.join(tmp, 'unplugged'));
     if (mount) fs.mkdirSync(work, { recursive: true });
-    const { text } = await press('DESTROY', { program, create: provider().create });
+    const { done, text } = await press('DESTROY', { program, create: provider().create });
+    assert.equal(done, false);
     assert.match(text, new RegExp(`${work} +messages and files, not found now\n`));
     assert.match(
       text,
@@ -321,27 +469,121 @@ test('a private folder behind a link keeps what is not of ChatMirror', async (t)
   fill([['personal-wa', 'whatsapp']]);
   const { text } = await press('DESTROY', { program, create: provider().create });
   assert.deepEqual(fs.readdirSync(path.join(tmp, 'notes')), ['diary.txt']);
-  assert.match(text, new RegExp(`does not recognize:\n  ${path.join(tmp, 'notes')}\n`));
+  assert.match(text, new RegExp(`does not recognize them:\n  ${path.join(tmp, 'notes/diary.txt')}\n`));
   assert.ok(!fs.existsSync(path.join(person, 'ChatMirror')));
 });
 
-test('a file that cannot go does not save the others', { skip: root && 'root erases it' }, (t) => {
-  const { tmp } = place(t);
-  const target = path.join(tmp, 'target'),
-    locked = path.join(target, 'b/locked');
-  for (const dir of ['a', 'b/locked', 'c']) fs.mkdirSync(path.join(target, dir), { recursive: true });
-  for (const file of ['a/1', 'b/locked/2', 'b/3', 'c/4']) fs.writeFileSync(path.join(target, file), 'x');
-  fs.mkdirSync(path.join(tmp, 'outside'));
-  fs.writeFileSync(path.join(tmp, 'outside/5'), 'x');
-  fs.symlinkSync(path.join(tmp, 'outside'), path.join(locked, 'link'));
-  fs.chmodSync(locked, 0o500);
-  const left = remove(target).sort();
-  fs.chmodSync(locked, 0o700);
-  assert.deepEqual(left, [path.join(locked, '2'), path.join(locked, 'link')]);
-  assert.deepEqual(fs.readdirSync(target), ['b']);
-  assert.deepEqual(fs.readdirSync(path.join(target, 'b')), ['locked']);
-  // Nothing behind the link was touched.
-  assert.ok(fs.existsSync(path.join(tmp, 'outside/5')));
+test('a database that is a link leaves where it is', async (t) => {
+  const { tmp, program } = place(t);
+  fill([['personal-wa', 'whatsapp']]);
+  const file = path.join(home(), 'database.sqlite');
+  fs.renameSync(file, path.join(tmp, 'moved.sqlite'));
+  fs.symlinkSync(path.join(tmp, 'moved.sqlite'), file);
+  const { done, text } = await press('DESTROY', { program, create: provider().create });
+  assert.equal(done, false);
+  assert.match(text, /personal-wa +WhatsApp +1 message\n/);
+  assert.match(text, new RegExp(`was a link\. Erase what it pointed to:\n  ${tmp}/moved.sqlite\n`));
+});
+
+test('a file that cannot go saves nothing else, and another run finishes', async (t) => {
+  const { person, program } = place(t);
+  const { 'personal-wa': stuck } = fill([
+    ['personal-wa', 'whatsapp'],
+    ['work-wa', 'whatsapp'],
+  ]);
+  const photo = path.join(stuck, garden(stuck), 'attachments', 'a'.repeat(24) + '-photo.jpg');
+  const { unlinkSync } = fs,
+    order: string[] = [];
+  const mock = t.mock.method(fs, 'unlinkSync', (file: string) => {
+    if (file === photo) throw Object.assign(Error('refused'), { code: 'EPERM' });
+    unlinkSync(file);
+    order.push(path.relative(person, file));
+  });
+  const first = await press('DESTROY', { program, create: provider().create });
+  mock.mock.restore();
+  assert.equal(first.done, false);
+  assert.match(first.text, new RegExp(`could not be erased:\n  ${photo}\n`));
+  // The signature stays with it, for the next time.
+  assert.deepEqual(fs.readdirSync(stuck).sort(), ['.chatmirror.json', garden(stuck)]);
+  assert.deepEqual(fs.readdirSync(person).sort(), ['ChatMirror', 'thesis.txt']);
+  // An interruption at any moment leaves what the next run needs: signatures, then settings, then the program.
+  const last = (start: string) => order.findLastIndex((file) => file.startsWith(start));
+  assert.equal(order[last('ChatMirror/WhatsApp/work-wa')], 'ChatMirror/WhatsApp/work-wa/.chatmirror.json');
+  assert.ok(last('ChatMirror/') < order.findIndex((file) => file.startsWith('.chatmirror/')));
+  assert.equal(order[last('.chatmirror/')], '.chatmirror/settings.json');
+  assert.ok(last('.chatmirror/') < order.indexOf('App.ChatMirror/package.json'));
+  fs.mkdirSync(program);
+  const second = await press('DESTROY', { program, create: provider().create });
+  assert.match(second.text, /personal-wa +WhatsApp +messages without a login\n/);
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+});
+
+test('folders without permission do not stop it halfway', async (t) => {
+  const { tmp, person, program } = place(t);
+  const share = path.join(tmp, 'share');
+  const { 'work-tg': work } = fill([
+    ['personal-wa', 'whatsapp'],
+    ['work-tg', 'telegram', path.join(share, 'work-tg')],
+  ]);
+  // The person closed their own folders. The share answers nothing at all.
+  for (const dir of ['ChatMirror', '.chatmirror'])
+    execFileSync('find', [path.join(person, dir), '-depth', '-exec', 'chmod', '600', '{}', '+']);
+  fs.chmodSync(share, 0);
+  const { events, create } = provider();
+  const { done, text } = await press('DESTROY', { program, create });
+  fs.chmodSync(share, 0o700);
+  assert.match(text, /personal-wa +WhatsApp +1 message\n/);
+  assert.match(text, /Linked devices and remove this computer \(personal-wa\)/);
+  assert.deepEqual(events, []);
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  if (root) return;
+  assert.equal(done, false);
+  assert.match(text, new RegExp(`could not be erased:\n  ${work}\n`));
+  assert.ok(fs.existsSync(path.join(work, '.chatmirror.json')));
+});
+
+test('files in strange places do not stop it either', async (t) => {
+  const { tmp, person, program } = place(t);
+  fill([['personal-wa', 'whatsapp']]);
+  // As a copy of the private folder has it, and settings that a person emptied.
+  fs.writeFileSync(path.join(home(), 'control.sock'), '');
+  fs.writeFileSync(path.join(home(), 'settings.json'), 'null');
+  await press('DESTROY', { program, create: provider().create });
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  // The program is among the messages.
+  fill([['personal-wa', 'whatsapp']]);
+  const among = path.join(person, 'ChatMirror/App.ChatMirror');
+  fs.mkdirSync(among);
+  await press('DESTROY', { program: among, create: provider().create });
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  // The private folder was a link to a disk that is gone.
+  fs.symlinkSync(path.join(tmp, 'gone'), path.join(person, '.chatmirror'));
+  fs.mkdirSync(program);
+  const { done } = await press('DESTROY', { program });
+  assert.equal(done, true);
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  assert.ok(!fs.existsSync(path.join(tmp, 'gone')));
+});
+
+test('only the user who owns ChatMirror erases it', async (t) => {
+  const { person, program } = place(t);
+  fill([['personal-wa', 'whatsapp']]);
+  const before = contents(person);
+  const { SUDO_USER } = process.env;
+  t.after(() => {
+    if (SUDO_USER === undefined) delete process.env.SUDO_USER;
+    else process.env.SUDO_USER = SUDO_USER;
+  });
+  delete process.env.SUDO_USER;
+  const user = process.getuid!();
+  t.mock.method(process as Required<typeof process>, 'getuid', () => user + 1);
+  await assert.rejects(
+    press('DESTROY', { program }),
+    /Another user owns [^ ]+\.chatmirror\. Run this as that/,
+  );
+  process.env.SUDO_USER = 'ana';
+  await assert.rejects(press('DESTROY', { program }), /Run this without sudo/);
+  assert.deepEqual(contents(person), before);
 });
 
 test('the program leaves with a warning about what exists only there', async (t) => {
@@ -356,10 +598,15 @@ test('the program leaves with a warning about what exists only there', async (t)
   fs.writeFileSync(path.join(program, 'notes.txt'), 'mine');
   const { text } = await press('', { program });
   assert.match(text, /everything in its folder, with changes that only exist here: 1 file and 1 commit\n/);
-  // Also when nothing points to the commit any more, and when git cannot tell.
+  // Also what git ignores, except the packages, and when nothing points to the commit any more.
+  fs.writeFileSync(path.join(program, '.git/info/exclude'), 'node_modules/\n*.env\n');
+  fs.writeFileSync(path.join(program, 'mine.env'), 'mine');
+  fs.mkdirSync(path.join(program, 'node_modules'));
+  fs.writeFileSync(path.join(program, 'node_modules/a.js'), '');
   git('checkout', '--detach');
   git('-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'second');
-  assert.match((await press('', { program })).text, /only exist here: 1 file and 2 commits\n/);
+  assert.match((await press('', { program })).text, /only exist here: 2 files and 2 commits\n/);
+  // Or when git cannot tell.
   fs.renameSync(path.join(program, '.git/HEAD'), path.join(program, '.git/OLD'));
   assert.match((await press('', { program })).text, /which may have changes that only exist here\n/);
   if (!root) {
@@ -371,7 +618,8 @@ test('the program leaves with a warning about what exists only there', async (t)
     assert.match(text, new RegExp(`Erased, except what follows[^]+another user owns it:\n  ${program}\n`));
     assert.ok(fs.existsSync(path.join(program, 'notes.txt')));
   }
-  await assert.rejects(press('DESTROY', { program: person }), /has much more/);
+  for (const folder of [person, path.dirname(person), '/'])
+    await assert.rejects(press('DESTROY', { program: folder }), /has much more/);
   assert.ok(fs.existsSync(path.join(person, 'thesis.txt')));
 });
 
@@ -419,6 +667,20 @@ test('an open ChatMirror closes first, and a service that brings it back stops e
   assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
 });
 
+test('the main program of a container has to stop from outside', async (t) => {
+  const { person, program } = place(t);
+  fill([['personal-mail', 'email']]);
+  const server = await listen(
+    () =>
+      ({ call: async () => ({ pid: 1, headless: true }) }) as unknown as ReturnType<
+        Parameters<typeof listen>[0]
+      >,
+  );
+  t.after(() => server.close());
+  await assert.rejects(press('DESTROY', { program }), /main program of this container[^]+Nothing was erased/);
+  assert.match(traces(person), /personal-mail/);
+});
+
 test('a frozen ChatMirror does not hold it for ever, and nothing is erased behind its back', async (t) => {
   const { person, program } = place(t);
   fill([['personal-mail', 'email']]);
@@ -453,7 +715,15 @@ test('npm run destroy works in a real copy, and nothing remote reaches it', asyn
     chats: {},
     permissions: ['read', 'download', 'send', 'sync', 'manage', 'cleanup'],
   });
-  const child = spawn(cmd, ['--headless'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  // Libraries keep their temporary files in the private folder too.
+  const report =
+    "import os from 'node:os'; process.on('exit', () => console.log('temporary: ' + os.tmpdir()))";
+  const child = spawn(cmd, ['--headless'], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+    env: { ...process.env, NODE_OPTIONS: '--import=data:text/javascript,' + encodeURIComponent(report) },
+  });
+  let shown = '';
+  child.stdout!.on('data', (b) => (shown += b));
   t.after(() => child.kill('SIGKILL'));
   await until(running);
   const remote = (raw: string, input = '') =>
@@ -467,10 +737,20 @@ test('npm run destroy works in a real copy, and nothing remote reaches it', asyn
   assert.equal(child.exitCode, null);
   child.kill();
   await once(child, 'exit');
-  const result = spawnSync('npm', ['run', 'destroy'], {
-    ...{ cwd: program, input: 'DESTROY\n', encoding: 'utf8' },
-    env: { ...process.env, npm_config_cache: path.join(tmp, 'npm'), npm_config_update_notifier: 'false' },
-  });
+  assert.match(shown, new RegExp(`temporary: ${path.join(home(), 'uploads')}\n`));
+  const npm = () =>
+    spawnSync('npm', ['run', 'destroy'], {
+      ...{ cwd: program, input: 'DESTROY\n', encoding: 'utf8' },
+      env: { ...process.env, npm_config_cache: path.join(tmp, 'npm'), npm_config_update_notifier: 'false' },
+    });
+  // Before the packages arrive, it only says what is missing.
+  fs.renameSync(path.join(program, 'node_modules'), path.join(tmp, 'packages'));
+  const early = npm();
+  assert.equal(early.status, 2);
+  assert.match(early.stderr, new RegExp(`What to do: run npm install in ${program}\nThen try again\\.\n`));
+  assert.doesNotMatch(early.stderr, /ERR_|at .*\.js:/);
+  fs.renameSync(path.join(tmp, 'packages'), path.join(program, 'node_modules'));
+  const result = npm();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Everything is erased\.[^]+This folder no longer exists\. Type: cd/);
   assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);

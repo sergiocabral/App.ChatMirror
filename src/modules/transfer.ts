@@ -33,14 +33,15 @@ export function mimeFor(filename: string) {
   };
   return types[path.extname(filename).toLowerCase()] || 'application/octet-stream';
 }
+// A file on its way in, and the copies that the WhatsApp library makes of one on its way out.
+export const temporary = /^([a-f\d-]{36}\.part|[a-z-]*3EB0[A-F\d]{18}(-enc|-original|\.jpg)?)$/;
 export class Transfers {
   m: Mirror;
   pending = new Map<string, Upload>();
   dir = path.join(home(), 'uploads');
   constructor(m: Mirror) {
     this.m = m;
-    for (const f of fs.readdirSync(this.dir))
-      if (/^[a-f0-9-]{36}\.part$/.test(f)) fs.rmSync(filePath(this.dir, f));
+    for (const f of fs.readdirSync(this.dir)) if (temporary.test(f)) fs.rmSync(filePath(this.dir, f));
   }
   reap(all = false) {
     for (const [id, r] of this.pending)

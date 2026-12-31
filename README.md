@@ -53,7 +53,7 @@ Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and sta
 npm run destroy
 ```
 
-This erases the messages, the files, the logins, the database and the folder of this program from this computer. It shows what it will erase and asks once. Then it closes ChatMirror, signs out of WhatsApp and Telegram and erases everything. Without internet, it erases everything anyway and says what to do on your phone. See [what stays](./docs/operations.md#erase-everything).
+This erases the messages, the files, the logins, the database and the folder of this program from this computer. It shows what it will erase and asks once. Then it closes ChatMirror, signs out of WhatsApp and Telegram and erases everything. Without internet, it erases everything anyway and says what to do on your phone. Your own files in the folders of messages stay. See [what stays](./docs/operations.md#erase-everything).
 
 ## Commands
 

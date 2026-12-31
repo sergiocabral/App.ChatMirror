@@ -43,6 +43,11 @@ test('an old Node.js names the version that it needs, and other systems name Lin
   assert.match(stderr, /it needs Node\.js 26 and this is v18\.19\.1\.\n/);
   assert.match(stderr, /What to do: install Node\.js 26 from https:/);
   assert.deepEqual(files, []);
+  // The right version, with an option that turns off what it needs.
+  const off = "Object.defineProperty(process.features, 'typescript', { value: false })";
+  const option = start(t, off, 'src/destroy.js');
+  assert.equal(option.status, 2);
+  assert.match(option.stderr, /and --no-strip-types turns that off\.\n[^]+from NODE_OPTIONS\.\n/);
   const other = start(t, platform('freebsd'), 'src/start.js');
   assert.equal(other.status, 2);
   assert.match(other.stderr, /does not run on this system \(freebsd\)[^]+with Linux\.\n/);

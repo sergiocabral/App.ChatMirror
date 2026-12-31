@@ -1,3 +1,3 @@
-import './system.js';
+import { incomplete } from './system.js';
 
-import('./main.ts');
+import('./main.ts').catch(incomplete);

@@ -165,9 +165,13 @@ Use **R**, choose the retention mode, then repeat the alias. The app attempts pr
 4. It signs out of WhatsApp and Telegram, for at most 15 seconds. Ctrl+C skips this wait. From here on, closing the window does not stop it either.
 5. It erases everything and lists what is left for you, such as a session to end on your phone.
 
-Only the folders that ChatMirror marked as its own are erased, together with `~/.chatmirror`. Your files next to them stay, and the command says where. A link goes away without what it points to. A folder on a disk that is not connected stays, and the command names it.
+The folder of the program goes whole. Everywhere else, only what ChatMirror wrote goes, by name. Your own files, folders and links there stay, and the command lists them. It also lists what it could not erase, a folder on a disk that is not connected and a folder that may belong to another ChatMirror, such as one of another computer that uses the same place.
 
-With `CHATMIRROR_HOME`, only that installation and its accounts are erased, together with the program. If the database cannot be read, the command still erases the usual folders, but cannot tell which other folders you chose for single accounts, and says so.
+If it is interrupted, run it again. It continues from there.
+
+With `CHATMIRROR_HOME`, only that installation and its accounts are erased, together with the program. Messages in `~/ChatMirror` that have no login in `~/.chatmirror` go too, and the list says so before you confirm. If they belong to a second installation, cancel and set its `CHATMIRROR_HOME`. If the database cannot be read, the command still finds the logins and the usual folders, but cannot tell which other folders you chose for single accounts, and says so.
+
+It ends with code 0 if nothing of ChatMirror is left or you cancelled, 1 if something may be left and 2 if it refused before erasing anything.
 
 Some things are out of its reach:
 
