@@ -99,3 +99,10 @@
 - A partial state of Telegram, which is alike for everybody, no longer hides the own reaction. Reactions that were all taken away while ChatMirror was off leave here at the next import, which reads the last day of each chat again. The same emoji from two phones counts together, with or without the mark for its color.
 - Files that wait for space come as soon as others are deleted here, in every account. Before, they waited up to an hour.
 - The archive has the same format, so an update can be undone. Tested with synthetic WhatsApp and Telegram servers, and in Chromium at desktop and phone sizes, including slow answers, refusals, dropped connections and keyboard use.
+
+## 1.9.0
+
+- Windows, other systems and a Node.js too old to read the program now get the reason and what to do, before anything loads or any file is created. Tested on real old versions of Node.js.
+- The opening and the headless start show the real path of the messages and of the logins, also as Windows writes it under WSL. Each account shows its folder.
+- `npm run destroy` erases everything from the computer after one confirmation. Tested in a real terminal without a network, with the app open, a service that restarts it, an unreadable database, links, files that ChatMirror did not make and a window closed halfway. The sign-out was tested against simulated servers only.
+- A sign-out from WhatsApp now waits until the connection ends, so that it is not lost when the process ends right after.

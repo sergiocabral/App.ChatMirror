@@ -46,7 +46,26 @@ export function accountBlock(r: Status, columns = process.stdout.columns || 80) 
           .join(', '),
     ),
     ...(r.issue ? [detail('Warning · ' + r.issue)] : []),
-    ...(r.status === 'folder missing' && r.root ? [detail('Folder · ' + r.root)] : []),
+    ...(r.root ? ['  Folder · ' + clean(r.root)] : []),
+  ].join('\n');
+}
+// The same folder in the words of Windows, for a Linux that runs inside it.
+export function inWindows(dir: string, distro: string) {
+  const [, drive, rest] = /^\/mnt\/([a-z])(\/.*)?$/.exec(dir) ?? [];
+  const place = drive ? drive.toUpperCase() + ':' + (rest ?? '/') : '//wsl.localhost/' + distro + dir;
+  return place.replaceAll('/', '\\');
+}
+// Where everything is and how to erase it. A path stays in one piece for copying, like an alias.
+export function places(mirrors: string[], state: string, distro = process.env.WSL_DISTRO_NAME) {
+  const line = (label: string, value: string) => label.padEnd(21) + clean(value);
+  return [
+    ...mirrors.flatMap((dir, i) => [
+      line(i ? '' : 'Messages and files', dir),
+      ...(distro ? [line('  in Windows', inWindows(dir, distro))] : []),
+    ]),
+    line('Logins and database', state),
+    '  Private: whoever copies it can enter your accounts.',
+    line('Erase everything', 'npm run destroy'),
   ].join('\n');
 }
 export const historyWindow = (since: number) =>

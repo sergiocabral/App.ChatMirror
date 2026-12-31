@@ -155,6 +155,26 @@ Use **R**, choose the retention mode, then repeat the alias. The app attempts pr
 - `offline` keeps the index searchable, including downloaded attachments.
 - `files` keeps exported files and the account binding, drops the searchable conversation index and send receipts, and stops managing the files. Reconnect the same identity under the original alias using **I** to rebuild the index. Old download keys may no longer be available.
 
+## Erase everything
+
+`npm run destroy`, in the folder of the program, is a panic button. It is a separate command. The menu, the web interface, SSH profiles and MCP do not have it.
+
+1. It lists the accounts and folders that it will erase. If the folder of the program has files or commits that exist nowhere else, it says so, because they go too.
+2. It asks once. Type `DESTROY`. Anything else cancels.
+3. It closes ChatMirror if it is open. If a service starts it again, nothing is erased. Stop and disable that service first.
+4. It signs out of WhatsApp and Telegram, for at most 15 seconds. Ctrl+C skips this wait. From here on, closing the window does not stop it either.
+5. It erases everything and lists what is left for you, such as a session to end on your phone.
+
+Only the folders that ChatMirror marked as its own are erased. Your files next to them stay, and the command says where. A link goes away without what it points to. With `CHATMIRROR_HOME`, only that installation and its accounts are erased, together with the program.
+
+Some things are out of its reach:
+
+- Conversations on your phone, emails on the server and copies that you made elsewhere.
+- What your browser remembers about the web interface, including when you last opened each conversation. Clear the data of its address.
+- The history of your terminal and the cache and logs of npm, which show that the program was here.
+- Keys of other computers in `~/.ssh/authorized_keys` and a password that you made for ChatMirror in your email account.
+- Data recovery. Erasing a file does not overwrite the disk. Only an encrypted disk protects against that.
+
 ## Pilot with test accounts
 
 1. Link one spare account per provider with a one-day window and 256 MiB per account. Verify the names and statuses using **D**. Confirm both accounts reconnect after a clean exit and restart.

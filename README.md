@@ -4,7 +4,7 @@ Mirror multiple personal WhatsApp and Telegram accounts and [email inboxes](./do
 
 ## Quick start
 
-Use Linux x64 with Git, Node.js 26.x (26.13 or later) and npm.
+Use Linux x64 with Git, Node.js 26.x (26.13 or later) and npm. ChatMirror does not run on Windows itself, only in Ubuntu inside it: run `wsl --install -d Ubuntu` in PowerShell, open Ubuntu and do everything below there, with a new clone.
 
 ```sh
 git clone https://github.com/sergiocabral/App.ChatMirror.git
@@ -13,7 +13,7 @@ npm install
 npm start
 ```
 
-Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror folder. Repeat for more accounts. Answering `n` with no accounts saves the initial configuration and exits.
+The opening shows the real path of your messages and of your logins, also as Windows writes it when you use WSL. Answer `y` to add an account. Choose an alias such as `personal-wa` and a mirror folder. Repeat for more accounts. Answering `n` with no accounts saves the initial configuration and exits.
 
 - **WhatsApp** — Scan the QR code or enter your phone number to get a pairing code. [Baileys](https://github.com/WhiskeySockets/Baileys) is unofficial. WhatsApp may restrict your account.
 - **Telegram** — Get your [API ID and hash](https://my.telegram.org/apps) and sign in at the terminal or in the local web interface. Review the [API terms](https://core.telegram.org/api/terms) and [restrictions on AI use](https://telegram.org/tos/content-licensing) before connecting agents.
@@ -39,13 +39,21 @@ Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.
 
 Choose **M → alias → L** for recent conversations. Select a number to read, then **E** to react or **R** to reply. **/** finds a name or known phone, **C** shows contacts without messages and **I** shows exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
-### Upgrading to 1.8.0
+### Upgrading to 1.9.0
 
 Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Everything goes on being saved until you [choose otherwise](./docs/operations.md#what-to-keep). Versions before 1.7.0 ignore these choices, so going back to one of them saves everything new again. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that earlier versions ignore, so you can go back. Reload any open web page.
 
 ### Upgrading to 1.2.1
 
 [Rename an alias](./docs/operations.md#account-aliases) without pairing again. During history import, **C → Rename alias** offers to stop and restart synchronization for that account. Press **Enter** on the main menu to check reconnection. Existing WhatsApp archives retain their layout until the owner [previews and confirms consolidation](./docs/operations.md#consolidate-whatsapp-direct-chats) offline. This combines verified phone and linked-ID folders. Refresh saved chat IDs after migration.
+
+## Erase everything
+
+```sh
+npm run destroy
+```
+
+This erases the messages, the files, the logins, the database and the folder of this program from this computer. It shows what it will erase and asks once. Then it closes ChatMirror, signs out of WhatsApp and Telegram and erases everything. Without internet, it erases everything anyway and says what to do on your phone. See [what stays](./docs/operations.md#erase-everything).
 
 ## Commands
 

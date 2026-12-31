@@ -23,7 +23,7 @@ import { settle } from '../modules/messenger.ts';
 import { FolderMissing, Mirror, record, type Row } from '../modules/mirror.ts';
 import type { Store } from './store.ts';
 
-const factory: Factory = async (a, d, h) => {
+export const factory: Factory = async (a, d, h) => {
   switch (a.provider) {
     case 'telegram':
       return new (await import('../providers/telegram.ts')).Telegram(d, h);

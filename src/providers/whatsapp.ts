@@ -873,7 +873,12 @@ export class WhatsApp implements Client {
     this.abort.abort();
     const socket = this.socket;
     try {
-      if (logout) await socket?.logout();
+      if (logout && socket) {
+        await socket.logout();
+        // The library does not wait for an answer. The connection ends once the server took the request, and
+        // this process may end right after.
+        for (let i = 0; i < 30 && !socket.ws.isClosed; i++) await sleep(this.second / 10);
+      }
     } finally {
       try {
         await socket?.end(undefined);

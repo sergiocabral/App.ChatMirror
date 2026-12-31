@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { setProfile } from '../src/core/access.ts';
-import { emojiLines } from '../src/interfaces/terminal.ts';
+import { emojiLines, inWindows, places } from '../src/interfaces/terminal.ts';
 import { usual } from '../src/modules/reactions.ts';
 
 const cmd = path.resolve('bin/chatmirror');
@@ -224,6 +224,9 @@ test('account blocks group wrapped warnings and distinguish import from attachme
       accountBlock({ ...row, id: alias, status: 'connected', syncing: true, issue: warning }, columns),
       accountBlock({ ...row, status: 'connected', issue: warning }, columns),
     ];
+    // A path stays in one piece for copying, like the alias.
+    const root = '/home/ana/ChatMirror/WhatsApp/' + alias;
+    assert.equal(accountBlock({ ...row, root }, columns), blocks[0] + '\n  Folder · ' + root);
     assert.match(blocks[0], /connecting/);
     assert.match(
       blocks[0].replace(/\s+/g, ' '),
@@ -238,6 +241,56 @@ test('account blocks group wrapped warnings and distinguish import from attachme
         assert.ok(line.startsWith('  ') && line.length <= columns);
       }
   }
+});
+test('the opening shows where everything is, also in the words of Windows', async (t) => {
+  assert.equal(
+    places(['/home/ana/ChatMirror'], '/home/ana/.chatmirror', ''),
+    `Messages and files   /home/ana/ChatMirror
+Logins and database  /home/ana/.chatmirror
+  Private: whoever copies it can enter your accounts.
+Erase everything     npm run destroy`,
+  );
+  assert.match(
+    places(['/home/ana/ChatMirror', '/mnt/d/work'], '/home/ana/.chatmirror', 'Ubuntu'),
+    /Windows +\\\\wsl\.localhost\\Ubuntu\\home\\ana\\ChatMirror\n +\/mnt\/d\/work\n +in Windows +D:\\work\n/,
+  );
+  assert.equal(inWindows('/mnt/c', 'Ubuntu'), 'C:\\');
+  assert.equal(inWindows('/mnt/data/x', 'Debian'), '\\\\wsl.localhost\\Debian\\mnt\\data\\x');
+
+  // The real path, even when the person's folder is reached through a link.
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-places-')));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(tmp, 'disk/ana'), { recursive: true });
+  fs.symlinkSync(path.join(tmp, 'disk/ana'), path.join(tmp, 'ana'));
+  const { CHATMIRROR_HOME, WSL_DISTRO_NAME, ...rest } = process.env;
+  const env = { ...rest, HOME: path.join(tmp, 'ana') };
+  const seen = `Messages and files   ${tmp}/disk/ana/ChatMirror
+Logins and database  ${tmp}/disk/ana/.chatmirror
+`;
+  const menu = () => execFileSync(cmd, [], { input: 'q\n', encoding: 'utf8', env });
+  assert.ok(menu().includes(seen));
+  const child = spawn(cmd, ['--headless'], { stdio: ['ignore', 'pipe', 'inherit'], env });
+  t.after(() => child.kill());
+  const [text] = await once(child.stdout, 'data');
+  assert.ok(String(text).startsWith('ChatMirror ready. Press Ctrl+C to stop.\n' + seen));
+  child.kill();
+  await once(child, 'exit');
+
+  // An account in a folder that the person chose. Alone, the usual place receives nothing.
+  process.env.CHATMIRROR_HOME = path.join(tmp, 'ana/.chatmirror');
+  const { HOME } = process.env;
+  process.env.HOME = env.HOME;
+  const { Store } = await import('../src/core/store.ts');
+  const store = new Store();
+  process.env.HOME = HOME;
+  store.add('work-wa', 'whatsapp', path.join(tmp, 'work'), 30, 0);
+  assert.deepEqual(store.mirrors(), [path.join(tmp, 'work')]);
+  const alone = menu();
+  assert.ok(alone.includes(`Messages and files   ${tmp}/work\nLogins`));
+  assert.ok(alone.includes(`\n  Folder · ${tmp}/work\n`));
+  store.add('home-wa', 'whatsapp', undefined, 30, 0);
+  assert.deepEqual(store.mirrors(), [path.join(tmp, 'disk/ana/ChatMirror'), path.join(tmp, 'work')]);
+  store.close();
 });
 test('wizard retries alias before storage and recomputes the suggestion. Configure previews rename', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-menu-'));
