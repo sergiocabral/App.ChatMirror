@@ -118,6 +118,13 @@ export class Store {
   suggested(id: string, provider: Provider) {
     return real(path.join(this.settings.mirror, providerNames[provider], id));
   }
+  // Every place that receives messages: the usual one, unless each account has its own.
+  mirrors() {
+    const usual = real(this.settings.mirror),
+      roots = this.accounts().map((a) => a.root),
+      own = roots.filter((root) => !root.startsWith(usual + path.sep));
+    return own.length && own.length === roots.length ? own : [usual, ...own];
+  }
   add(id: string, provider: Provider, root: string | undefined, days: number, quota: number) {
     this.validateAlias(id);
     const dir = root ? real(root) : this.suggested(id, provider);

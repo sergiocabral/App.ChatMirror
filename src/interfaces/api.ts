@@ -213,8 +213,14 @@ export class Api {
   }
   previews = new Previews();
   web?: WebServer;
+  // Set by a process that can close itself.
+  quit?: () => unknown;
   calls = 0;
   async call(owner: string, op: string, input: unknown) {
+    if (op === 'app.quit') {
+      check(owner === 'owner' && this.quit, 'Only the local owner can close ChatMirror.');
+      return this.quit();
+    }
     check(
       !this.sessions.maintenance && !this.sessions.s.one('SELECT id FROM maintenance'),
       'Maintenance in progress or recovery required.',

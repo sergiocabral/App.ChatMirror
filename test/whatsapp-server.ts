@@ -118,6 +118,8 @@ export class WhatsAppServer {
   serveFile: (id: string) => Response | undefined | Promise<Response | undefined> = () => undefined;
   // An error code, an empty text for success or nothing at all.
   received: BinaryNode[] = [];
+  // This device asked to leave the account.
+  left = false;
   verdict: (node: BinaryNode) => string | undefined = () => '';
   options() {
     const { port } = this.sockets.address() as AddressInfo;
@@ -262,6 +264,7 @@ export class WhatsAppServer {
     if (node.tag !== 'iq' || !id || type === 'result') return;
     const reply = (...content: BinaryNode[]) =>
       link.node(make('iq', { id, type: 'result', from: host }, content));
+    if (part?.tag === 'remove-companion-device') this.left = true;
     if (part?.tag === 'count') return reply(make('count', { value: '500' }));
     if (part?.tag === 'digest') return reply(make('digest'));
     if (part?.tag === 'media_conn') return reply(make('media_conn', { auth: 'x', ttl: '3600' }));
@@ -356,7 +359,7 @@ const signal = ({ creds, keys }: any) =>
 
 // An account that is already linked and already talked to everyone.
 export async function whatsapp(t: TestContext, { days = 30 } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-whatsapp-'));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-whatsapp-')));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
   const server = new WhatsAppServer();
   await once(server.sockets, 'listening');

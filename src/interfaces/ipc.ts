@@ -29,10 +29,26 @@ export function rpc(profile: string): Invoke {
     });
 }
 
+// Whether something answers there. A socket that a dead process left behind does not, and one whose path is too long
+// never opened.
+export const running = (file = socketPath()) =>
+  new Promise<boolean>((resolve) => {
+    const probe = net.connect(file);
+    probe.on('error', (e) =>
+      resolve(!['ECONNREFUSED', 'ENOENT', 'EINVAL'].includes((e as NodeJS.ErrnoException).code!)),
+    );
+    probe.on('connect', () => {
+      probe.destroy();
+      resolve(true);
+    });
+  });
+
 export async function listen(get: () => Api) {
   const file = socketPath();
   privateDir(home());
-  check(Buffer.byteLength(file) < 107, 'Choose a shorter CHATMIRROR_HOME for the control socket.');
+  // The system limits this path, and a Mac allows less.
+  const longest = process.platform === 'darwin' ? 103 : 106;
+  check(Buffer.byteLength(file) <= longest, 'Choose a shorter CHATMIRROR_HOME for the control socket.');
   const server = net.createServer((socket) => {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(120000, () => socket.destroy());
@@ -69,16 +85,8 @@ export async function listen(get: () => Api) {
   const before = fs.lstatSync(file, { throwIfNoEntry: false });
   if (before) {
     check(before.isSocket(), 'Invalid socket path.');
-    const active = await new Promise<boolean>((resolve) => {
-      const probe = net.connect(file);
-      probe.on('error', (err) => resolve((err as NodeJS.ErrnoException).code !== 'ECONNREFUSED'));
-      probe.on('connect', () => {
-        probe.destroy();
-        resolve(true);
-      });
-    });
     check(
-      !active && fs.lstatSync(file, { throwIfNoEntry: false })?.ino === before.ino,
+      !(await running(file)) && fs.lstatSync(file, { throwIfNoEntry: false })?.ino === before.ino,
       'ChatMirror is already running.',
     );
     fs.unlinkSync(file);

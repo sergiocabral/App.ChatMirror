@@ -26,6 +26,7 @@ import {
   emojiLines,
   historyWindow,
   messageBlock,
+  places,
   whatToKeep,
   wrap,
 } from './terminal.ts';
@@ -484,6 +485,7 @@ export async function menu(api: Api) {
   }
   try {
     console.log('\nChatMirror · personal messaging\n');
+    console.log(places(store.mirrors(), home()) + '\n');
     if (!store.accounts().length) {
       console.log('No accounts configured.');
       while (!store.accounts().length) {

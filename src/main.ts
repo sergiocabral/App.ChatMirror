@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { home } from './core/disk.ts';
 import { Store } from './core/store.ts';
 import { Sessions } from './core/sessions.ts';
 import { check, PublicError, safeError } from './core/model.ts';
@@ -6,6 +8,7 @@ import { listen } from './interfaces/ipc.ts';
 import { cli } from './interfaces/cli.ts';
 import { WebServer } from './web/server.ts';
 import { menu } from './interfaces/menu.ts';
+import { places } from './interfaces/terminal.ts';
 
 process.umask(0o077);
 async function run() {
@@ -40,8 +43,11 @@ async function run() {
     await cli(args);
     return;
   }
+  const headless = args[0] === '--headless';
   let api: Api;
   const server = await listen(() => api);
+  // A library copies there what it sends. In the private folder, nothing outlives a sudden end.
+  process.env.TMPDIR = path.join(home(), 'uploads');
   const store = new Store();
   const sessions = new Sessions(store);
   api = new Api(sessions);
@@ -50,11 +56,20 @@ async function run() {
   const signal = Promise.withResolvers<void>();
   const quit = () => signal.resolve();
   for (const event of ['SIGINT', 'SIGHUP', 'SIGTERM'] as const) process.on(event, quit);
+  api.quit = () => {
+    const app = { pid: process.pid, headless };
+    // The main program of a container would also end whoever asks.
+    if (app.pid === 1) return app;
+    // The answer leaves first.
+    setImmediate(quit);
+    if (!headless) console.log('\nClosed by another command.');
+    return app;
+  };
   try {
     sessions.boot();
     await web.boot();
-    if (args[0] === '--headless') {
-      console.log('ChatMirror ready. Press Ctrl+C to stop.');
+    if (headless) {
+      console.log('ChatMirror ready. Press Ctrl+C to stop.\n' + places(store.mirrors(), home()));
       await signal.promise;
     } else await Promise.race([menu(api), signal.promise]);
   } finally {

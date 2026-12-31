@@ -277,6 +277,9 @@ export class TelegramServer {
       case 'auth.signIn':
         this.authorized = true;
         return encode({ _: 'auth.authorization', user: self });
+      case 'auth.logOut':
+        this.authorized = false;
+        return encode({ _: 'auth.loggedOut' });
       case 'messages.getPinnedDialogs':
       case 'messages.getDialogs': {
         // The first page has everyone.

@@ -23,7 +23,7 @@ type Report = {
   confirmation: string;
 };
 async function fixture(t: TestContext, server?: ImapServer) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-email-'));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-email-')));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
   const mail = server ?? (await new ImapServer().listen(t));
   const store = new Store();

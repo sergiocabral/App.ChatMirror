@@ -99,3 +99,13 @@
 - A partial state of Telegram, which is alike for everybody, no longer hides the own reaction. Reactions that were all taken away while ChatMirror was off leave here at the next import, which reads the last day of each chat again. The same emoji from two phones counts together, with or without the mark for its color.
 - Files that wait for space come as soon as others are deleted here, in every account. Before, they waited up to an hour.
 - The archive has the same format, so an update can be undone. Tested with synthetic WhatsApp and Telegram servers, and in Chromium at desktop and phone sizes, including slow answers, refusals, dropped connections and keyboard use.
+
+## 1.9.0
+
+- Windows, other systems and a Node.js too old to read the program now get the reason and what to do, before anything loads or any file is created. Tested on real old versions of Node.js and on Windows.
+- It also opens on a Mac, with a notice that each version is tested on Linux only. The whole suite passed there once, before the last changes to `npm run destroy`. The path of the control socket is shorter there, and the error now says so.
+- The opening and the headless start show the real path of the messages and of the logins, also as Windows writes it under WSL. Each account shows its folder.
+- `npm run destroy` erases everything from the computer after one confirmation. Outside the folder of the program, it only erases names that ChatMirror writes, checks that each one is gone and lists what stays. Tested in a real terminal without a network, with the app open, a service that restarts it, a frozen process, a damaged database, a full disk, a disk that is not connected, folders without permission, links, files that ChatMirror did not make, another installation, a program that writes there meanwhile and a cut halfway, and then in thousands of random combinations of most of these. The sign-out was tested against simulated servers only.
+- A sign-out from WhatsApp now waits until the connection ends, so that it is not lost when the process ends right after. If WhatsApp does not answer, ChatMirror no longer says that it signed out.
+- The copy that the WhatsApp library makes of a file on its way out now stays in the private folder. Before, a sudden end could leave it in the temporary folder of the system.
+- Starting without the packages now says to run `npm install`.

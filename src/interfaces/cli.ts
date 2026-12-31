@@ -73,6 +73,7 @@ export function help() {
     console.log(name.replace('.', ' ') + ' ' + flags.join(' ') + '\n  ' + a.description);
   }
   console.log('\nLocal shortcuts: --file PATH for send/reply, --out PATH for download. JSON is the default.');
+  console.log('Erase everything from this computer: npm run destroy, in the folder of this program.');
 }
 async function input() {
   let body = '';

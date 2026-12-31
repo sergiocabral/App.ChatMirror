@@ -23,7 +23,7 @@ import { uploadFile } from '../src/interfaces/cli.ts';
 import { until } from './until.ts';
 
 async function fixture(t: test.TestContext) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-api-'));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-api-')));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
   const store = new Store();
   let sends = 0,
