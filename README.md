@@ -4,7 +4,7 @@ Mirror multiple personal WhatsApp and Telegram accounts and [email inboxes](./do
 
 ## Quick start
 
-Use Linux x64 with Git, Node.js 26.x (26.13 or later) and npm. ChatMirror does not run on Windows itself, only in Ubuntu inside it: run `wsl --install -d Ubuntu` in PowerShell, open Ubuntu and do everything below there, with a new clone.
+Use Linux x64 with Git, Node.js 26.x (26.13 or later) and npm. ChatMirror does not run on Windows itself, only in Ubuntu inside it: run `wsl --install -d Ubuntu` in PowerShell, open Ubuntu and do everything below there, with a new clone. It also opens on a Mac, but each version is tested on Linux only.
 
 ```sh
 git clone https://github.com/sergiocabral/App.ChatMirror.git

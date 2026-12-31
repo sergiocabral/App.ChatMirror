@@ -45,7 +45,9 @@ export const running = (file = socketPath()) =>
 export async function listen(get: () => Api) {
   const file = socketPath();
   privateDir(home());
-  check(Buffer.byteLength(file) < 107, 'Choose a shorter CHATMIRROR_HOME for the control socket.');
+  // The system limits this path, and a Mac allows less.
+  const longest = process.platform === 'darwin' ? 103 : 106;
+  check(Buffer.byteLength(file) <= longest, 'Choose a shorter CHATMIRROR_HOME for the control socket.');
   const server = net.createServer((socket) => {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(120000, () => socket.destroy());

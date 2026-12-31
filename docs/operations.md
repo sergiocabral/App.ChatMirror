@@ -161,11 +161,13 @@ Use **R**, choose the retention mode, then repeat the alias. The app attempts pr
 
 1. It lists the accounts and folders that it will erase. If the folder of the program has files or commits that exist nowhere else, it says so, because they go too.
 2. It asks once. Type `DESTROY`. Anything else cancels.
-3. It closes ChatMirror if it is open. If a service starts it again, nothing is erased. Stop and disable that service first.
+3. It closes ChatMirror if it is open. If a service starts it again, nothing is erased. Stop and disable that service first. If it is frozen and does not close, nothing is erased either. Close its window or restart the computer.
 4. It signs out of WhatsApp and Telegram, for at most 15 seconds. Ctrl+C skips this wait. From here on, closing the window does not stop it either.
 5. It erases everything and lists what is left for you, such as a session to end on your phone.
 
-Only the folders that ChatMirror marked as its own are erased. Your files next to them stay, and the command says where. A link goes away without what it points to. With `CHATMIRROR_HOME`, only that installation and its accounts are erased, together with the program.
+Only the folders that ChatMirror marked as its own are erased, together with `~/.chatmirror`. Your files next to them stay, and the command says where. A link goes away without what it points to. A folder on a disk that is not connected stays, and the command names it.
+
+With `CHATMIRROR_HOME`, only that installation and its accounts are erased, together with the program. If the database cannot be read, the command still erases the usual folders, but cannot tell which other folders you chose for single accounts, and says so.
 
 Some things are out of its reach:
 

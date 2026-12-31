@@ -255,17 +255,21 @@ Erase everything     npm run destroy`,
     /Windows +\\\\wsl\.localhost\\Ubuntu\\home\\ana\\ChatMirror\n +\/mnt\/d\/work\n +in Windows +D:\\work\n/,
   );
   assert.equal(inWindows('/mnt/c', 'Ubuntu'), 'C:\\');
+  assert.match(
+    places(['/Users/ana/ChatMirror'], '/Users/ana/.chatmirror', '', true),
+    /\nOn a Mac +Each version/,
+  );
   assert.equal(inWindows('/mnt/data/x', 'Debian'), '\\\\wsl.localhost\\Debian\\mnt\\data\\x');
 
   // The real path, even when the person's folder is reached through a link.
-  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-places-')));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-p-')));
   t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(tmp, 'disk/ana'), { recursive: true });
-  fs.symlinkSync(path.join(tmp, 'disk/ana'), path.join(tmp, 'ana'));
+  fs.mkdirSync(path.join(tmp, 'd/ana'), { recursive: true });
+  fs.symlinkSync(path.join(tmp, 'd/ana'), path.join(tmp, 'ana'));
   const { CHATMIRROR_HOME, WSL_DISTRO_NAME, ...rest } = process.env;
   const env = { ...rest, HOME: path.join(tmp, 'ana') };
-  const seen = `Messages and files   ${tmp}/disk/ana/ChatMirror
-Logins and database  ${tmp}/disk/ana/.chatmirror
+  const seen = `Messages and files   ${tmp}/d/ana/ChatMirror
+Logins and database  ${tmp}/d/ana/.chatmirror
 `;
   const menu = () => execFileSync(cmd, [], { input: 'q\n', encoding: 'utf8', env });
   assert.ok(menu().includes(seen));
@@ -289,7 +293,7 @@ Logins and database  ${tmp}/disk/ana/.chatmirror
   assert.ok(alone.includes(`Messages and files   ${tmp}/work\nLogins`));
   assert.ok(alone.includes(`\n  Folder · ${tmp}/work\n`));
   store.add('home-wa', 'whatsapp', undefined, 30, 0);
-  assert.deepEqual(store.mirrors(), [path.join(tmp, 'disk/ana/ChatMirror'), path.join(tmp, 'work')]);
+  assert.deepEqual(store.mirrors(), [path.join(tmp, 'd/ana/ChatMirror'), path.join(tmp, 'work')]);
   store.close();
 });
 test('wizard retries alias before storage and recomputes the suggestion. Configure previews rename', async (t) => {

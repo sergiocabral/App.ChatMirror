@@ -68,26 +68,36 @@ function survey() {
   const known = accounts(state);
   const mirrors: Mirror[] = [...(known ?? [])];
   // Another private folder may belong to a second installation, which still needs what it has here.
-  const whole = state === real(path.join(os.homedir(), '.chatmirror'));
-  if (whole)
+  const hidden = path.join(os.homedir(), '.chatmirror'),
+    main = state === real(hidden);
+  if (main)
     for (const [provider, name] of Object.entries(providerNames) as [Provider, string][])
       for (const id of list(path.join(parent, name))) {
         const root = path.join(parent, name, id);
         if (signed(root) && !mirrors.some((m) => m.root === root)) mirrors.push({ id, provider, root });
       }
-  return { state, whole, usual, parent, known, mirrors, port: settings.web?.port };
+  return {
+    ...{ state, hidden, usual, parent, known, mirrors, port: settings.web?.port },
+    // The folder that ChatMirror made for all accounts. A place that a person chose may have much more.
+    together: parent === real(usual) && (main || mirrors.some((m) => m.root.startsWith(parent + path.sep))),
+    // Behind a link there may be a folder that has other things too.
+    whole: main && isFolder(hidden),
+    // Such as a disk that is not connected. Before the first connection there is no folder at all.
+    lost: (known ?? []).filter((a) => a.identity && !list(a.root).length).map((a) => a.root),
+  };
 }
 type Survey = ReturnType<typeof survey>;
 
 // What a person did in the folder of the program and exists nowhere else.
 function unsent(program: string) {
-  const lines = (...args: string[]) =>
-    (spawnSync('git', ['-C', program, ...args], { encoding: 'utf8', timeout: 5000 }).stdout ?? '')
-      .split('\n')
-      .filter(Boolean).length;
+  const lines = (...args: string[]) => {
+    const git = spawnSync('git', ['-C', program, ...args], { encoding: 'utf8', timeout: 5000 });
+    return git.status === 0 ? git.stdout.split('\n').filter(Boolean).length : NaN;
+  };
   if (!fs.existsSync(path.join(program, '.git'))) return '';
-  const files = lines('status', '--porcelain'),
-    commits = lines('log', '--branches', '--not', '--remotes', '--oneline') + lines('stash', 'list');
+  const files = lines('status', '--porcelain', '--untracked-files=all'),
+    commits = lines('log', 'HEAD', '--branches', '--not', '--remotes', '--oneline') + lines('stash', 'list');
+  if (Number.isNaN(files + commits)) return ', which may have changes that only exist here';
   const parts = [files && count(files, 'file'), commits && count(commits, 'commit')].filter(Boolean);
   return parts.length ? ', with changes that only exist here: ' + parts.join(' and ') : '';
 }
@@ -100,21 +110,24 @@ function mine(dir: string) {
   }
 }
 
-function preview({ state, usual, parent, known, mirrors }: Survey, program: string, own: boolean) {
+function preview({ state, parent, together, known, mirrors, lost }: Survey, program: string, own: boolean) {
   const rows = mirrors.map((m) => [
     clean(m.id),
     providerNames[m.provider],
     m.messages !== undefined ? count(m.messages, 'message') : known ? 'not in this database' : '',
   ]);
-  // A place that a person chose may have much more, so only the folders of the accounts count there.
-  const together = (root: string) => parent === real(usual) && root.startsWith(parent + path.sep);
   const folders = [
-    ...(parent === real(usual) && fs.existsSync(parent) ? [[parent, 'messages and files']] : []),
-    ...mirrors.filter((m) => !together(m.root)).map((m) => [m.root, 'messages and files']),
+    ...(together && fs.existsSync(parent) ? [[parent, 'messages and files']] : []),
+    ...mirrors
+      .filter((m) => list(m.root).length && !(together && m.root.startsWith(parent + path.sep)))
+      .map((m) => [m.root, 'messages and files']),
+    ...lost.map((root) => [root, 'messages and files, not found now']),
     ...(fs.existsSync(state) ? [[state, 'logins and database']] : []),
     [
       program,
-      own ? 'this program' + unsent(program) : 'this program, which stays because another user owns it',
+      own
+        ? 'this program and everything in its folder' + unsent(program)
+        : 'this program, which stays because another user owns it',
     ],
   ].map(([dir, what]) => [clean(dir), what]);
   const table = (lines: string[][]) => {
@@ -139,15 +152,19 @@ function preview({ state, usual, parent, known, mirrors }: Survey, program: stri
 }
 
 // Ask a running process to close and wait for its end. One that comes back by itself belongs to a service.
-async function close(print: (text: string) => void, grace: number) {
+async function close(print: (text: string) => void, grace: number, patience: number) {
   if (!(await running())) return;
   print('Closing ChatMirror.');
-  let app: { pid: number; headless: boolean };
-  try {
-    app = (await rpc('owner')('app.quit', {})) as typeof app;
-  } catch {
-    throw new PublicError('Close ChatMirror first, then run this again. Nothing was erased.');
-  }
+  const end = Date.now() + patience,
+    stuck =
+      'ChatMirror is open and does not close. Close its window or restart this computer, then run this again. Nothing was erased.';
+  // An older version does not know the request, and a frozen one never answers.
+  const answer = await Promise.race([
+    rpc('owner')('app.quit', {}),
+    wait(patience, undefined, { ref: false }),
+  ]).catch(() => {});
+  check(answer, stuck);
+  const app = answer as { pid: number; headless: boolean };
   const alive = () => {
     try {
       return process.kill(app.pid, 0);
@@ -155,10 +172,10 @@ async function close(print: (text: string) => void, grace: number) {
       return false;
     }
   };
-  for (const end = Date.now() + 20000; alive(); await wait(50))
-    check(Date.now() < end, 'ChatMirror does not close. End it, then run this again. Nothing was erased.');
-  if (app.headless) print('Checking that nothing starts it again.');
-  for (const end = Date.now() + (app.headless ? grace : 0); Date.now() < end; await wait(250))
+  for (; alive(); await wait(50)) check(Date.now() < end, stuck);
+  // A service waits a little before it does. What a menu took the place of comes back at once.
+  print('Checking that nothing starts it again.');
+  for (const end = Date.now() + (app.headless ? grace : grace / 4); Date.now() < end; await wait(250))
     check(
       !(await running()),
       'A service starts ChatMirror again. Stop and disable that service first. Nothing was erased.',
@@ -219,23 +236,23 @@ const empty = (dir: string) => {
 const privateFile =
   /^(settings\.json|database\.sqlite(-\w+)?|sessions|profiles|uploads|control\.sock|\.cm-[a-f\d-]{36})$/;
 
-function erase({ state, whole, usual, parent, mirrors }: Survey, program?: string) {
+function erase({ state, hidden, whole, usual, parent, together, mirrors }: Survey, program?: string) {
   const left: string[] = [];
   for (const { root } of mirrors)
     if (signed(root)) remove(root, left);
     else if (fs.existsSync(root)) empty(root);
   for (const name of Object.values(providerNames)) empty(path.join(parent, name));
-  if (parent === real(usual)) empty(parent);
+  if (together) empty(parent);
   if (whole) remove(state, left);
   else {
     for (const name of list(state)) if (privateFile.test(name)) remove(path.join(state, name), left);
     empty(state);
   }
   // A link to a folder that is gone.
-  for (const link of [usual, process.env.CHATMIRROR_HOME || path.join(os.homedir(), '.chatmirror')])
+  for (const link of [usual, process.env.CHATMIRROR_HOME || hidden])
     if (fs.lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink() && !fs.existsSync(link))
       remove(link, left);
-  const others = [...mirrors.map((m) => m.root), ...(parent === real(usual) ? [parent] : []), state].filter(
+  const others = [...mirrors.map((m) => m.root), ...(together ? [parent] : []), state].filter(
     (dir) => fs.existsSync(dir) && !left.some((file) => file === dir || file.startsWith(dir + path.sep)),
   );
   // Last, because until now it could run again after an interruption.
@@ -248,13 +265,14 @@ type Options = {
   print: (text: string) => void;
   create?: Factory;
   program?: string;
-  // How long to wait for the internet, and for a service that may start ChatMirror again.
+  // How long to wait for the internet, for a service that may start ChatMirror again and for it to close.
   limit?: number;
   grace?: number;
+  patience?: number;
 };
 // The panic button. It asks once, needs no internet and leaves nothing that belongs to ChatMirror.
 export async function destroy(options: Options) {
-  const { ask, print, create = factory, limit = 15000, grace = 12000 } = options;
+  const { ask, print, create = factory, limit = 15000, grace = 12000, patience = 20000 } = options;
   const program = options.program ?? path.resolve(import.meta.dirname, '../..');
   const person = real(os.homedir());
   check(process.getuid!() || !process.env.SUDO_USER, 'Run this without sudo, as the user of ChatMirror.');
@@ -278,7 +296,7 @@ export async function destroy(options: Options) {
   for (const name of signals) process.on(name, skip.resolve);
   try {
     print('');
-    await close(print, grace);
+    await close(print, grace, patience);
     // Nobody else starts it meanwhile.
     const lock = await listen(() => {
       throw new PublicError('ChatMirror is being erased.');
@@ -317,18 +335,25 @@ export async function destroy(options: Options) {
     const profiles = list(path.join(all.state, 'profiles')).length;
     // In one go, so that nothing still open can write in between.
     const { left, others } = erase(all, own ? program : undefined);
-    print(left.length ? '\nErased, except what this user may not erase:' : '\nEverything is erased.');
-    for (const file of left.slice(0, 5)) print('  ' + clean(file));
-    if (left.length > 5) print('  and ' + count(left.length - 5, 'other file'));
-    if (others.length)
-      print('\nThese folders stay, because ChatMirror does not recognize everything in them:');
-    for (const dir of others) print('  ' + clean(dir));
+    const more = left.length > 5 ? ['and ' + count(left.length - 5, 'other file')] : [];
+    const rest = (
+      [
+        ['This user may not erase:', [...left.slice(0, 5), ...more]],
+        ['These folders have something that ChatMirror does not recognize:', others],
+        ['These folders were not found. If their disk is not connected, erase them there:', all.lost],
+        ['This program stays, because another user owns it:', own ? [] : [program]],
+      ] as const
+    ).filter(([, files]) => files.length);
+    print(rest.length ? '\nErased, except what follows.' : '\nEverything is erased.');
+    for (const [title, files] of rest) print('\n' + [title, ...files.map((f) => '  ' + clean(f))].join('\n'));
     const names = (provider: Provider) =>
       all.known
         ? [...linked].filter((a) => a.provider === provider).map((a) => clean(a.id))
         : ['your accounts'];
     const [whatsapp, telegram] = (['whatsapp', 'telegram'] as const).map((p) => names(p).join(', '));
     const todo = [
+      !all.known &&
+        'The database could not be read. If you chose another folder for an account, erase it yourself.',
       whatsapp && `On your phone, open WhatsApp > Linked devices and remove this computer (${whatsapp}).`,
       telegram && `On your phone, open Telegram > Settings > Devices and end this session (${telegram}).`,
       all.known?.some((a) => a.provider === 'email') &&

@@ -135,7 +135,7 @@ test('one confirmation signs out and leaves nothing of ChatMirror', async (t) =>
   assert.match(text, /Everything is erased\./);
   assert.match(text, /revoke it/);
   assert.match(text, /authorized_keys/);
-  assert.doesNotMatch(text, /On your phone, open|cannot be read|These folders stay/);
+  assert.doesNotMatch(text, /On your phone, open|cannot be read|except what follows/);
 });
 
 test('anything other than the word cancels, even with ChatMirror never used', async (t) => {
@@ -218,6 +218,7 @@ test('a database that cannot be read does not protect the messages', async (t) =
   const { text } = await press('DESTROY', { program, create });
   assert.match(text, /database cannot be read/);
   assert.match(text, /Linked devices and remove this computer \(your accounts\)/);
+  assert.match(text, /If you chose another folder for an account, erase it yourself/);
   assert.deepEqual(events, []);
   assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
 });
@@ -252,7 +253,8 @@ test('what ChatMirror did not make stays, wherever it is', async (t) => {
   assert.equal(fs.readFileSync(path.join(person, 'ChatMirror/WhatsApp/holiday/plan.txt'), 'utf8'), 'mine');
   assert.ok(!fs.existsSync(roots['personal-wa']));
   assert.match(text, new RegExp(`${roots['work-tg']} +messages and files`));
-  assert.match(text, new RegExp(`These folders stay[^\\n]+\n  ${path.join(person, 'ChatMirror')}\n`));
+  assert.match(text, new RegExp(`does not recognize:\n  ${path.join(person, 'ChatMirror')}\n`));
+  assert.doesNotMatch(text, /Everything is erased/);
 });
 
 test('another private folder spares a second installation and unknown files', async (t) => {
@@ -263,12 +265,12 @@ test('another private folder spares a second installation and unknown files', as
   const { 'demo-tg': demo } = fill([['demo-tg', 'telegram', path.join(person, 'demo-files')]]);
   fs.writeFileSync(path.join(person, 'demo/notes.txt'), 'mine');
   const { text } = await press('DESTROY', { program, create: provider().create });
-  assert.doesNotMatch(text, /personal-wa/);
+  assert.doesNotMatch(text, /personal-wa|ana\/ChatMirror/);
   assert.deepEqual(contents(path.join(person, '.chatmirror')), first);
   assert.ok(fs.existsSync(path.join(kept, '.chatmirror.json')));
   assert.ok(!fs.existsSync(demo));
   assert.deepEqual(fs.readdirSync(path.join(person, 'demo')), ['notes.txt']);
-  assert.match(text, new RegExp(`These folders stay[^]+${path.join(person, 'demo')}\n`));
+  assert.match(text, new RegExp(`does not recognize:\n  ${path.join(person, 'demo')}\n`));
 });
 
 test('folders that the database forgot are listed and leave too, and so do links to them', async (t) => {
@@ -284,6 +286,43 @@ test('folders that the database forgot are listed and leave too, and so do links
   assert.match(text, /old-wa +WhatsApp +not in this database/);
   assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
   assert.deepEqual(fs.readdirSync(path.join(tmp, 'disk')), []);
+});
+
+for (const mount of [false, true])
+  test(`what is out of reach is named, ${mount ? 'behind an empty mount' : 'without its folder'}`, async (t) => {
+    const { tmp, person, program } = place(t);
+    const disk = path.join(tmp, 'disk');
+    const { 'work-tg': work } = fill([
+      ['personal-wa', 'whatsapp'],
+      ['work-tg', 'telegram', path.join(disk, 'work-tg')],
+    ]);
+    const store = new Store();
+    // Never connected, so it never had a folder.
+    store.add('later-wa', 'whatsapp', undefined, 0, 0);
+    store.close();
+    fs.renameSync(disk, path.join(tmp, 'unplugged'));
+    if (mount) fs.mkdirSync(work, { recursive: true });
+    const { text } = await press('DESTROY', { program, create: provider().create });
+    assert.match(text, new RegExp(`${work} +messages and files, not found now\n`));
+    assert.match(
+      text,
+      new RegExp(`Erased, except what follows\\.\n\nThese folders were not found[^\\n]+\n  ${work}\n`),
+    );
+    assert.doesNotMatch(text, /Everything is erased|ChatMirror\/WhatsApp\/later-wa/);
+    assert.match(traces(path.join(tmp, 'unplugged')), /work-tg/);
+    assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+  });
+
+test('a private folder behind a link keeps what is not of ChatMirror', async (t) => {
+  const { tmp, person, program } = place(t);
+  fs.mkdirSync(path.join(tmp, 'notes'));
+  fs.writeFileSync(path.join(tmp, 'notes/diary.txt'), 'mine');
+  fs.symlinkSync(path.join(tmp, 'notes'), path.join(person, '.chatmirror'));
+  fill([['personal-wa', 'whatsapp']]);
+  const { text } = await press('DESTROY', { program, create: provider().create });
+  assert.deepEqual(fs.readdirSync(path.join(tmp, 'notes')), ['diary.txt']);
+  assert.match(text, new RegExp(`does not recognize:\n  ${path.join(tmp, 'notes')}\n`));
+  assert.ok(!fs.existsSync(path.join(person, 'ChatMirror')));
 });
 
 test('a file that cannot go does not save the others', { skip: root && 'root erases it' }, (t) => {
@@ -316,13 +355,20 @@ test('the program leaves with a warning about what exists only there', async (t)
   git('-c', 'commit.gpgsign=false', 'commit', '-m', 'first');
   fs.writeFileSync(path.join(program, 'notes.txt'), 'mine');
   const { text } = await press('', { program });
-  assert.match(text, /this program, with changes that only exist here: 1 file and 1 commit\n/);
+  assert.match(text, /everything in its folder, with changes that only exist here: 1 file and 1 commit\n/);
+  // Also when nothing points to the commit any more, and when git cannot tell.
+  git('checkout', '--detach');
+  git('-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'second');
+  assert.match((await press('', { program })).text, /only exist here: 1 file and 2 commits\n/);
+  fs.renameSync(path.join(program, '.git/HEAD'), path.join(program, '.git/OLD'));
+  assert.match((await press('', { program })).text, /which may have changes that only exist here\n/);
   if (!root) {
     // Such as an installation made by an administrator.
     fs.chmodSync(program, 0o500);
     const { text } = await press('DESTROY', { program });
     fs.chmodSync(program, 0o700);
     assert.match(text, /this program, which stays because another user owns it/);
+    assert.match(text, new RegExp(`Erased, except what follows[^]+another user owns it:\n  ${program}\n`));
     assert.ok(fs.existsSync(path.join(program, 'notes.txt')));
   }
   await assert.rejects(press('DESTROY', { program: person }), /has much more/);
@@ -356,6 +402,12 @@ test('an open ChatMirror closes first, and a service that brings it back stops e
   service = false;
   children.at(-1)!.kill();
   await once(children.at(-1)!, 'exit');
+  // Opening the menu may pause a service, which comes back when the menu closes.
+  const guest = await open();
+  const back = once(guest, 'exit').then(() => open('--headless'));
+  await assert.rejects(press('DESTROY', { program, grace: 20000 }), /A service starts ChatMirror again/);
+  (await back).kill();
+  await once(await back, 'exit');
   const menu = await open();
   let shown = '';
   menu.stdout!.on('data', (b) => (shown += b));
@@ -364,6 +416,28 @@ test('an open ChatMirror closes first, and a service that brings it back stops e
   assert.deepEqual(await ended, [0, null]);
   assert.match(shown, /Closed by another command\./);
   assert.match(text, /Closing ChatMirror\./);
+  assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
+});
+
+test('a frozen ChatMirror does not hold it for ever, and nothing is erased behind its back', async (t) => {
+  const { person, program } = place(t);
+  fill([['personal-mail', 'email']]);
+  const child = spawn(cmd, ['--headless'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => child.kill('SIGKILL'));
+  await until(running);
+  // As Ctrl+Z does.
+  child.kill('SIGSTOP');
+  await assert.rejects(press('DESTROY', { program, patience: 300 }), /does not close\. Close its window/);
+  assert.deepEqual(fs.readdirSync(person).sort(), [
+    '.chatmirror',
+    'App.ChatMirror',
+    'ChatMirror',
+    'thesis.txt',
+  ]);
+  child.kill('SIGCONT');
+  await once(child, 'exit');
+  const { text } = await press('DESTROY', { program });
+  assert.doesNotMatch(text, /Closing ChatMirror/);
   assert.deepEqual(fs.readdirSync(person), ['thesis.txt']);
 });
 

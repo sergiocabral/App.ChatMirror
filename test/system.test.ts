@@ -53,5 +53,23 @@ test('Linux and a Mac go on', (t) => {
     const { status, stdout, stderr } = start(t, platform(name), 'src/start.js');
     assert.equal(status, 0, stderr);
     assert.match(stdout, /Connect an account\?/);
+    assert.equal(/On a Mac/.test(stdout), name === 'darwin');
+  }
+});
+test('a path that is too long for the socket of a Mac says so there', (t) => {
+  const { CHATMIRROR_HOME } = process.env;
+  t.after(() => {
+    if (CHATMIRROR_HOME === undefined) delete process.env.CHATMIRROR_HOME;
+    else process.env.CHATMIRROR_HOME = CHATMIRROR_HOME;
+  });
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-long-')));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // Its own part, the slash before it and the name of the socket.
+  const long = path.join(base, 'x'.repeat(104 - base.length - 1 - '/control.sock'.length));
+  for (const name of ['linux', 'darwin']) {
+    const set = platform(name) + `;process.env.CHATMIRROR_HOME = '${long}'`;
+    const { status, stderr } = start(t, set, 'src/start.js');
+    assert.equal(status === 0, name === 'linux');
+    assert.equal(/Choose a shorter CHATMIRROR_HOME/.test(stderr), name === 'darwin');
   }
 });

@@ -56,7 +56,12 @@ export function inWindows(dir: string, distro: string) {
   return place.replaceAll('/', '\\');
 }
 // Where everything is and how to erase it. A path stays in one piece for copying, like an alias.
-export function places(mirrors: string[], state: string, distro = process.env.WSL_DISTRO_NAME) {
+export function places(
+  mirrors: string[],
+  state: string,
+  distro = process.env.WSL_DISTRO_NAME,
+  mac = process.platform === 'darwin',
+) {
   const line = (label: string, value: string) => label.padEnd(21) + clean(value);
   return [
     ...mirrors.flatMap((dir, i) => [
@@ -66,6 +71,7 @@ export function places(mirrors: string[], state: string, distro = process.env.WS
     line('Logins and database', state),
     '  Private: whoever copies it can enter your accounts.',
     line('Erase everything', 'npm run destroy'),
+    ...(mac ? [line('On a Mac', 'Each version is tested on Linux only. Something may not work.')] : []),
   ].join('\n');
 }
 export const historyWindow = (since: number) =>

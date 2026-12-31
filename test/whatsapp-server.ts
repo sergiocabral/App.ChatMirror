@@ -359,7 +359,7 @@ const signal = ({ creds, keys }: any) =>
 
 // An account that is already linked and already talked to everyone.
 export async function whatsapp(t: TestContext, { days = 30 } = {}) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-whatsapp-'));
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cm-whatsapp-')));
   process.env.CHATMIRROR_HOME = path.join(tmp, 'state');
   const server = new WhatsAppServer();
   await once(server.sockets, 'listening');
