@@ -29,12 +29,13 @@ export function rpc(profile: string): Invoke {
     });
 }
 
-// Whether something answers there. A socket that a dead process left behind does not.
+// Whether something answers there. A socket that a dead process left behind does not, and one whose path is too long
+// never opened.
 export const running = (file = socketPath()) =>
   new Promise<boolean>((resolve) => {
     const probe = net.connect(file);
     probe.on('error', (e) =>
-      resolve(!['ECONNREFUSED', 'ENOENT'].includes((e as NodeJS.ErrnoException).code!)),
+      resolve(!['ECONNREFUSED', 'ENOENT', 'EINVAL'].includes((e as NodeJS.ErrnoException).code!)),
     );
     probe.on('connect', () => {
       probe.destroy();
