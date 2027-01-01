@@ -7,7 +7,7 @@ import { atomic, home, free, hash } from '../core/disk.ts';
 import { check, PublicError, safeError, Uncertain, type Account, type Message } from '../core/model.ts';
 import { access, profiles, dropProfile, setProfile, rights } from '../core/access.ts';
 import type { Api } from '../interfaces/api.ts';
-import type { Door } from '../modules/activity.ts';
+import { tells, type Door } from '../modules/activity.ts';
 import { canonical } from '../modules/addresses.ts';
 import { entries, news, preview, type Entry } from '../modules/browse.ts';
 import pkg from '../../package.json' with { type: 'json' };
@@ -119,9 +119,9 @@ class Panel {
   ): Promise<T & { reading?: string }> {
     const place = JSON.stringify([account, chat]);
     if (this.readings.get(String(reading)) === place) return act();
-    const result: T & { rows?: unknown[] } = await this.log('messages.list', { account, chat }, act);
-    // Nobody has read anything where nothing is saved.
-    if (result.rows?.length === 0) return result;
+    const result = await this.log('messages.list', { account, chat }, act);
+    // Only what left a line spares the next ones.
+    if (!tells(result)) return result;
     const begun = randomUUID();
     this.readings.set(begun, place);
     if (this.readings.size > 1000) this.readings.delete(this.readings.keys().next().value!);

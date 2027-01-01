@@ -155,7 +155,7 @@ The way in tells them apart. A command, an SSH key and an MCP client cannot pass
 | [MCP](./remote.md#mcp-over-stdio)                       | **AI**, `MCP` and the name the program gives |
 
 - **Each action has its line**: what was sent, deleted or reacted to, what a chat keeps, and the changes to accounts, access profiles and the page. One that did not work comes with the reason. After _Tried to_, it may have been done, at least in part: the provider did not confirm a message, or a deletion stopped halfway. The line of a message changes if the answer comes later. After _Started to_, either it is still in progress or ChatMirror stopped in the middle.
-- **Readings take one line per hour** for each conversation: one for reading it, one for searching and one for downloading files. Programs also have one for listing conversations. The line of a program counts the times. A conversation that stays open on the page is one reading, also while new messages arrive.
+- **Readings take one line per hour** for each conversation: one for reading it, one for searching and one for downloading files. Programs also have one for listing conversations. The line of a program counts the times. A conversation that stays open on the page is one reading, also while new messages arrive. If ChatMirror restarts meanwhile, they count as another one.
 - **It never has** the text of a message, what somebody searched, the name of a file, a password or a code. Previews, questions about the state and the updates that an open page asks for by itself leave no line.
 - A line leaves by itself after a year. Before that, only [erasing everything](#erase-everything) removes it. The lines of an account stay when the account is removed, and follow it when it gets another name.
 
@@ -163,6 +163,7 @@ It cannot tell everything:
 
 - It does not know who the person was, because the page has no login. Programs that use commands on the same machine look alike too. Give each one an SSH key or MCP to tell them apart.
 - A script, or a person who types a command, counts as an AI. Whatever uses the page or the menu in a terminal counts as a person, also an AI that controls a browser or a terminal.
+- For a person, the list of conversations leaves no line, although the page shows the last message of each one.
 - Whoever opens the files of the mirror directly leaves no line. To see everything that a program reads, let it read only through ChatMirror.
 - It knows nothing of what happens on the phone or happened before 1.10.0.
 - Whoever can write to the private directory can also change the log.

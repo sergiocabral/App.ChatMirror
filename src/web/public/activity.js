@@ -22,8 +22,9 @@ function series(rows) {
   }
   return all.flatMap((part) => (part.length > 2 ? [part] : part.map((r) => [r])));
 }
-// A name keeps its own direction of writing, and changes nothing around it.
-const nameOf = (chat) => (chat.label ? el('bdi', '', chat.label) : 'Not in the archive');
+// A name keeps its own direction of writing, and changes nothing around it. What is not in the archive has only an
+// address.
+const nameOf = (chat) => el('bdi', '', chat.label ?? chat.id);
 
 // Who used ChatMirror, a person or an AI, and for what. A line about a conversation opens it.
 export async function activity({ accounts, open }, here) {

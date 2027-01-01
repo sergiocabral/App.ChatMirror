@@ -2874,7 +2874,7 @@ test('the activity log tells people from AIs, and a line opens its conversation'
   const last = lines.last();
   assert.match(
     await last.innerText(),
-    /\nRead a conversation · 1,200 times since [\d:]+( [AP]M)?\nNot in the archive · former · command$/,
+    /\nRead a conversation · 1,200 times since [\d:]+( [AP]M)?\nnobody · former · command$/,
   );
   assert.equal(await last.evaluate((node) => node.tagName), 'DIV');
   const sent = (await said()).filter((line) => line === 'AI · Sent a message · Alex Kim · studio · command');

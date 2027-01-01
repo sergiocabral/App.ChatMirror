@@ -153,6 +153,8 @@ type Question = {
   before?: string;
 };
 const hour = 3600000;
+// Whether an answer has something to read, and not only that there is nothing new.
+export const tells = (result: any): boolean => (result.path ?? result.rows ?? result).length > 0;
 
 // Who used ChatMirror and for what. It knows where somebody came in, not who it was.
 export class Activity {
@@ -186,8 +188,9 @@ export class Activity {
       this.aside(() => this.done(mark, id, args, result, person));
       return result;
     } catch (error) {
-      // Whoever lost an answer in the middle of a file goes on from there.
-      if (!(step && error instanceof Temporary)) this.aside(() => this.failed(mark, id, error));
+      // The page sends a lost file again, and whoever lost an answer in the middle of one goes on from there.
+      const again = error instanceof Temporary && args.upload && (step || person);
+      this.aside(() => (again ? id && this.drop(id) : this.failed(mark, id, error)));
       throw error;
     } finally {
       if (id) this.open.delete(id);
@@ -217,13 +220,22 @@ export class Activity {
       request: typeof args.key === 'string' ? requestId(profile, args.key) : '',
     };
     // A message that is already known does not leave again.
-    const repeated =
-      mark.request &&
-      this.s.one('SELECT 1 FROM requests WHERE account=? AND key=?', mark.account, mark.request);
+    const repeated = this.receipt(mark);
+    // An earlier one with the same key never left, so what the provider answers now is not about it.
+    if (mark.request && !repeated)
+      this.s.run(
+        "UPDATE activity SET request='' WHERE outcome IN ('started','unsure') AND account=? AND request=?",
+        mark.account,
+        mark.request,
+      );
     const idle = step || uses[op].reading || (previewed.includes(op) && !args.confirmation) || repeated;
     const id = idle ? undefined : this.add(mark, 'started', '');
     if (id) this.open.add(id);
     return { mark, id };
+  }
+  // Every message has one before it leaves.
+  private receipt({ account, request }: Mark) {
+    return request && this.s.one('SELECT 1 FROM requests WHERE account=? AND key=?', account, request);
   }
   // Only an account and a chat that ChatMirror knows. Anything else is what somebody typed.
   private place(op: string, { account, chat }: Args) {
@@ -263,8 +275,7 @@ export class Activity {
     const { op } = mark,
       use = uses[op];
     if (use.reading) {
-      // There was nothing to read, or nothing else than what was already there.
-      if (op === 'messages.list' && !(result.path ?? result.rows ?? result).length) return;
+      if (op === 'messages.list' && !tells(result)) return;
       // A person turns pages and comes back, and the next part of something is not another reading.
       return this.join(mark, 'done', '', person || args.offset ? 0 : 1);
     }
@@ -280,9 +291,10 @@ export class Activity {
     // The menu gives up without an error.
     const reason = error instanceof Error ? safeError(error) : 'Canceled.';
     if (id && error instanceof Uncertain) return this.end(id, 'unsure', 'The provider did not confirm it');
-    // Only a refusal tells that nothing was done, and not a failure that nobody expected.
-    const unexpected = error instanceof Error && !(error instanceof PublicError);
-    if (id && (unexpected || error instanceof Partly)) return this.end(id, 'unsure', reason);
+    // Nothing was done after a refusal, or if a message has no receipt. Nobody knows that of another failure.
+    const unexpected = error instanceof Error && !(error instanceof PublicError),
+      left = !mark.request || this.receipt(mark);
+    if (id && ((unexpected && left) || error instanceof Partly)) return this.end(id, 'unsure', reason);
     if (id) this.drop(id);
     this.join(mark, 'refused', clean(reason).slice(0, 200), 1);
   }

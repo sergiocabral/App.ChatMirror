@@ -160,6 +160,26 @@ test('an action is one line that tells how it ended', async (t) => {
     assert.equal((await told(api))[0], reason ? no + 'Alex Kim · ' + reason : sent);
   }
 
+  // What stopped before the message left is not about the one that leaves later, also with the same key.
+  const { resolve } = client;
+  client.send = deliver;
+  client.resolve = async () => {
+    throw Error('Lost provider connection');
+  };
+  await assert.rejects(send('second try', nina), /Lost provider/);
+  client.resolve = resolve;
+  await send('second try', nina);
+  assert.deepEqual((await told(api)).slice(0, 2), [
+    'ai · command · Sent a message · Nina Park',
+    no + 'studio · Operation failed. Check connection, permissions and inputs.',
+  ]);
+  const began = 'ai · command · Started to send a message · Alex Kim · ',
+    unknown = began + 'There is no record of how it ended';
+  const cut = { account: 'studio', chat: 'room-1', key: 'cut' };
+  void api.activity.record({ via: 'command' }, 'owner', 'messages.send', cut, () => new Promise(() => {}));
+  await send('cut');
+  assert.deepEqual(new Activity(store).list({ limit: 2 }).rows.map(say), [sent, unknown]);
+
   // It begins before the end is known, and whoever starts after an interruption still sees it.
   const gate = Promise.withResolvers<void>();
   client.send = async (data) => {
@@ -167,10 +187,9 @@ test('an action is one line that tells how it ended', async (t) => {
     return deliver.call(client, data);
   };
   const leaving = send('slow');
-  const began = 'ai · command · Started to send a message · Alex Kim · ';
   await until(async () => (await told(api))[0] === began + 'In progress');
   const [line] = new Activity(store).list({ limit: 1 }).rows;
-  assert.equal(say(line), began + 'There is no record of how it ended');
+  assert.equal(say(line), unknown);
   assert.deepEqual([line.outcome, line.who], ['interrupted', 'ai']);
   gate.resolve();
   await leaving;
@@ -411,42 +430,65 @@ test('the readings of an hour are one line for each conversation', async (t) => 
   assert.equal(count(), 0);
 });
 test('the page shows nothing of a conversation without a line', async (t) => {
-  const { api, web, start, hooks } = await fixture(t);
-  let { call } = await panel(await start());
-  const room = { account: 'studio', chat: 'room-3' },
-    photo = { message: 'm53', download: false };
-  const times = async () => (await list(api)).rows.map(({ chat, account }) => [chat!.id, account]);
-  // Nobody opened these, whatever the request says.
-  assert.ok((await call('messages.page', { ...room, known: 'x', reading: 'x' })).rows.length);
-  await call('media.ticket', { ...room, ...photo, account: 'weekend' });
-  assert.deepEqual(await times(), [
-    ['room-3', 'weekend'],
-    ['room-3', 'studio'],
-  ]);
-  // One open conversation is no excuse to look at another.
-  const { mark, reading } = await call('messages.page', room);
-  await call('messages.page', { ...room, chat: 'room-1', reading });
-  assert.deepEqual((await times())[0], ['room-1', 'studio']);
-  const before = stored(api);
-  await call('media.ticket', { ...room, ...photo, reading });
-  assert.equal(stored(api), before);
-  // The page is still open after a restart, and what it already has is not read again.
+  const { api, web, sessions, start, hooks, store, png } = await fixture(t);
+  let { call, post } = await panel(await start());
+  // What a request answers and how many lines it leaves, each one far from the ones before.
+  const count = () => store.one<{ n: number }>('SELECT count(*) n FROM activity')!.n;
+  const ask = async (op: string, args: object) => {
+    store.run('UPDATE activity SET at=at-7200000,since=since-7200000');
+    const before = count(),
+      answer = await call(op, { account: 'studio', chat: 'room-3', ...args });
+    return { ...answer, lines: count() - before };
+  };
+  const page = (args = {}) => ask('messages.page', args);
+  const ticket = (args = {}) => ask('media.ticket', { message: 'm53', download: false, ...args });
+  // Nobody opened this one, whatever the request says.
+  assert.equal((await page({ known: 'x', reading: 'x' })).lines, 1);
+  assert.equal((await ticket()).lines, 1);
+  // From there on, the page asks for the rest by itself. It is no excuse to look at another one.
+  const { mark, reading, rows } = await page();
+  for (const at of [{ since: 0 }, { older: rows.at(-1).id }, { known: mark }])
+    assert.equal((await page({ ...at, reading })).lines, 0);
+  assert.equal((await ticket({ reading })).lines, 0);
+  for (const other of [{ chat: 'room-1' }, { account: 'weekend' }])
+    assert.equal((await page({ ...other, reading })).lines, 1);
+  assert.equal((await ticket({ account: 'weekend', reading })).lines, 1);
+  // An answer without messages opens nothing, also where there are some.
+  const opens = async (args: object) => {
+    const answer = await page(args);
+    return [answer.rows?.length ?? 0, answer.reading, answer.lines];
+  };
+  const later = { since: 4e12 };
+  assert.deepEqual(await opens(later), [0, undefined, 0]);
+  assert.deepEqual(await opens({ ...later, known: (await page(later)).mark }), [0, undefined, 0]);
+  const quiet = { id: 'quiet', name: 'Quiet Person' };
+  hooks.studio!.contacts([quiet]);
+  assert.deepEqual(await opens({ chat: 'quiet' }), [0, undefined, 0]);
+  // After a restart, neither does the answer that nothing changed in a page that is still open.
   await web.control('web.stop', {});
-  ({ call } = await panel(await start()));
-  const same = await call('messages.page', { ...room, reading, known: mark });
-  assert.equal(same.rows, undefined);
-  const news = { chat: { id: 'room-3', name: 'Maya Chen' }, at: Date.now(), from: 'Maya', mine: false };
-  await hooks.studio!.receive({ id: 'news', text: 'Are you there?', ...news });
-  assert.ok((await call('messages.page', { ...room, reading: same.reading, known: mark })).rows.length);
-  // An empty conversation is only read when its first message comes.
-  const chat = { id: 'quiet', name: 'Quiet Person' },
-    quiet = { account: 'studio', chat: 'quiet' };
-  hooks.studio!.contacts([chat]);
-  const empty = await call('messages.page', quiet);
-  assert.equal(stored(api), before);
-  await hooks.studio!.receive({ ...news, id: 'first', chat, text: 'Hello' });
-  await call('messages.page', { ...quiet, reading: empty.reading });
-  assert.deepEqual((await times())[0], ['quiet', 'studio']);
+  const url = await start();
+  ({ call, post } = await panel(url));
+  assert.deepEqual(await opens({ reading, known: mark }), [0, undefined, 0]);
+  const news = { at: Date.now(), from: 'Maya', mine: false };
+  await hooks.studio!.receive({ ...news, id: 'first', chat: quiet, text: 'Hello' });
+  assert.equal((await page({ chat: 'quiet' })).lines, 1);
+  await hooks.studio!.receive({
+    ...{ ...news, id: 'doc', chat: { id: 'room-3', name: 'Maya Chen' }, text: '' },
+    ...{ media: { name: 'contract.pdf', mime: 'application/pdf', size: png.length }, pointer: 'x' },
+  });
+  const next = await page({ reading, known: mark });
+  assert.equal(next.lines, 1);
+  assert.equal((await page({ reading: next.reading })).lines, 0);
+  // What does not show there is a download.
+  const a = store.account('studio');
+  await sessions.m.fetchOne(a, sessions.client(a), () => true);
+  const doc = { message: 'doc', reading: next.reading };
+  const inside = await post('media.ticket', { ...doc, account: a.id, chat: 'room-3', download: false });
+  assert.match((await inside.json()).error, /only opens as a download/);
+  const { path: link, lines } = await ticket({ ...doc, download: true });
+  assert.equal(lines, 1);
+  assert.equal((await (await fetch(url + link)).arrayBuffer()).byteLength, png.length);
+  assert.equal((await told(api))[0], 'person · page · Downloaded a file · Maya Chen');
 });
 test('what is refused before its last step has a line too', async (t) => {
   const { api, tmp, start } = await service(t);
@@ -478,7 +520,19 @@ test('what is refused before its last step has a line too', async (t) => {
   const piece = { account: 'studio', name: 'notes.txt', size: 5, data: Buffer.from('no').toString('base64') };
   const { upload } = (await rpc('owner')('attachments.upload', piece)) as { upload: string };
   await assert.rejects(rpc('owner')('attachments.upload', { ...piece, upload }), /next offset is 2/);
+  // After a restart, the page sends the whole file again.
+  api.messenger.files.reap(true);
+  const file_ = { ...piece, upload, offset: 2 },
+    message = { ...room, upload, key: 'file' };
+  for (const [op, args] of Object.entries({ 'attachments.upload': file_, 'messages.send': message }))
+    assert.match((await (await post(op, args)).json()).error, /Upload unavailable/);
   assert.deepEqual(await told(api), lines);
+  // A program may stop there.
+  await assert.rejects(rpc('owner')('messages.send', message), /Upload unavailable/);
+  assert.equal(
+    (await told(api))[0],
+    'ai · command · Did not send a message · Alex Kim · Upload unavailable.',
+  );
 });
 test('nothing that somebody wrote, searched or typed enters the log', async (t) => {
   const { api, start, store } = await service(t);

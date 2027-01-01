@@ -16,9 +16,9 @@ import { consolidate } from '../src/modules/consolidate.ts';
 import { observe } from '../src/modules/addresses.ts';
 import { choose, plan, type Choice } from '../src/modules/keeping.ts';
 import { Reactions, type Arrival } from '../src/modules/arrivals.ts';
-import { inOrder, Mirror, record } from '../src/modules/mirror.ts';
+import { FolderMissing, inOrder, Mirror, record } from '../src/modules/mirror.ts';
 import { parsePage } from '../src/modules/transcript.ts';
-import { isoDay, type Account, type Message } from '../src/core/model.ts';
+import { isoDay, Partly, type Account, type Message } from '../src/core/model.ts';
 
 const phone = '12025550123@s.whatsapp.net',
   lid = '98765@lid',
@@ -150,6 +150,21 @@ test('migration rebuilds verified singles and pairs, media, history, receipts an
   assert.equal(s.one('SELECT 1 FROM chats WHERE chat=?', phone), undefined);
 });
 
+test('a failure after the conversations are one does not say that nothing was done', (t) => {
+  const { m, s, a } = fixture(t);
+  m.ingest(a, msg(phone, 'one'));
+  m.ingest(a, msg(lid, 'two', 1000));
+  const { confirmation } = consolidate(s, a);
+  const { flush } = Mirror.prototype;
+  let times = 0;
+  t.mock.method(Mirror.prototype, 'flush', function (this: Mirror, ...args: Parameters<typeof flush>) {
+    // The second one writes the new folder.
+    if (++times === 2) throw new FolderMissing();
+    return flush.apply(this, args);
+  });
+  assert.throws(() => consolidate(s, a, confirmation), Partly);
+  assert.ok(s.one('SELECT 1 FROM chat_addresses'));
+});
 test('two addresses become one conversation in the order in which its messages came', (t) => {
   const { m, s, a } = fixture(t);
   // All in the same second.

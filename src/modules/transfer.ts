@@ -54,10 +54,9 @@ export class Transfers {
   }
   entry(owner: string, a: Account, id: string) {
     const r = this.pending.get(id);
-    check(
-      r && r.owner === owner && r.account === a.id && !r.lock && r.expires > Date.now(),
-      'Upload unavailable.',
-    );
+    // A restart takes the files on their way in with it, and they may come again.
+    if (r?.owner !== owner || r.account !== a.id || r.lock || r.expires <= Date.now())
+      throw new Temporary('Upload unavailable.');
     return r;
   }
   append(
