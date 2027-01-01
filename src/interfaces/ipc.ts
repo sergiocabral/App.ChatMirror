@@ -2,11 +2,13 @@ import net from 'node:net';
 import fs from 'node:fs';
 import { socketPath, home, privateDir } from '../core/disk.ts';
 import { check, PublicError, safeError } from '../core/model.ts';
+import type { Door } from '../modules/activity.ts';
 import type { Api } from './api.ts';
 
 export type Invoke = (op: string, args: Record<string, unknown>) => Promise<unknown>;
 
-export function rpc(profile: string): Invoke {
+// An MCP server also tells which program it serves.
+export function rpc(profile: string, mcp?: () => string | undefined): Invoke {
   return (op, args) =>
     new Promise((resolve, reject) => {
       const socket = net.connect(socketPath());
@@ -15,7 +17,9 @@ export function rpc(profile: string): Invoke {
       socket.on('error', () =>
         reject(new PublicError('ChatMirror is not running or its private socket is unavailable.')),
       );
-      socket.on('connect', () => socket.write(JSON.stringify({ profile, op, args }) + '\n'));
+      socket.on('connect', () =>
+        socket.write(JSON.stringify({ profile, op, args, ...(mcp && { mcp: mcp() ?? '' }) }) + '\n'),
+      );
       socket.on('data', (b) => (text += b));
       socket.on('end', () => {
         try {
@@ -65,9 +69,11 @@ export async function listen(get: () => Api) {
       if (!body.includes('\n')) return;
       handled = true;
       try {
-        const { profile, op, args } = JSON.parse(body);
+        const { profile, op, args, mcp } = JSON.parse(body);
         check(typeof profile === 'string' && typeof op === 'string', 'Invalid method.');
-        const data = await get().call(profile, op, args);
+        // Only programs come in here, whatever they say about themselves.
+        const door: Door = typeof mcp === 'string' ? { via: 'mcp', client: mcp } : { via: 'command' };
+        const data = await get().call(profile, op, args, door);
         socket.end(JSON.stringify({ ok: true, data }) + '\n');
       } catch (e) {
         socket.end(JSON.stringify({ ok: false, error: safeError(e) }) + '\n');

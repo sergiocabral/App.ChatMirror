@@ -3,6 +3,7 @@ import { home } from './core/disk.ts';
 import { Store } from './core/store.ts';
 import { Sessions } from './core/sessions.ts';
 import { check, PublicError, safeError } from './core/model.ts';
+import { Activity } from './modules/activity.ts';
 import { Api } from './interfaces/api.ts';
 import { listen } from './interfaces/ipc.ts';
 import { cli } from './interfaces/cli.ts';
@@ -29,8 +30,16 @@ async function run() {
     try {
       const { consolidate } = await import('./modules/consolidate.ts');
       const store = new Store();
+      const [, account, , confirmation] = flags;
       try {
-        console.log(JSON.stringify(consolidate(store, store.account(flags[1]), flags[3])));
+        const result = await new Activity(store).record(
+          { via: 'command' },
+          'owner',
+          'chats.consolidate',
+          { account, confirmation },
+          () => consolidate(store, store.account(account), confirmation),
+        );
+        console.log(JSON.stringify(result));
       } finally {
         store.close();
       }
@@ -52,7 +61,10 @@ async function run() {
   const sessions = new Sessions(store);
   api = new Api(sessions);
   const web = (api.web = new WebServer(api));
-  const reap = setInterval(() => api.messenger.files.reap(), 60000);
+  const reap = setInterval(() => {
+    api.messenger.files.reap();
+    api.activity.expire();
+  }, 60000);
   const signal = Promise.withResolvers<void>();
   const quit = () => signal.resolve();
   for (const event of ['SIGINT', 'SIGHUP', 'SIGTERM'] as const) process.on(event, quit);

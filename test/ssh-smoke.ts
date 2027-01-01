@@ -10,6 +10,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { setProfile } from '../src/core/access.ts';
 import { wait } from '../src/core/model.ts';
+import { actions } from '../src/interfaces/api.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.homedir(), '.cm-ssh-'));
 const tool = path.resolve('bin/chatmirror');
@@ -83,18 +84,32 @@ LogLevel ERROR
     encoding: 'utf8',
   });
   assert.equal(rpc.stdout.trim(), '[]');
+  // What a client says about itself changes nothing in the activity log.
+  const missing = { account: 'nobody', chat: '1' };
+  const claim = { op: 'messages.list', args: missing, profile: 'owner', door: { via: 'page' }, mcp: 'page' };
+  spawnSync('ssh', [...args, 'chatmirror rpc'], { input: JSON.stringify(claim) });
   assert.equal(spawnSync('ssh', [...args, 'sh']).status, 2);
   const client = new Client({ name: 'loopback', version: '1.0' });
   try {
     await client.connect(new StdioClientTransport({ command: 'ssh', args: [...args, 'chatmirror mcp'] }));
-    assert.equal((await client.listTools()).tools.length, 4);
+    const readable = Object.values(actions).filter((action) => action.right === 'read');
+    assert.equal((await client.listTools()).tools.length, readable.length);
     assert.deepEqual((await client.callTool({ name: 'accounts_list', arguments: {} })).content, [
       { type: 'text', text: '[]' },
     ]);
+    await client.callTool({ name: 'messages_list', arguments: missing });
   } finally {
     await client.close();
   }
-  console.log('SSH CLI, JSON RPC, forced command, shell denial and MCP passed.');
+  const { rows } = JSON.parse(execFileSync(tool, ['activity', 'list'], { encoding: 'utf8' }));
+  assert.deepEqual(
+    rows.map(({ who, by }: { who: string; by: string }) => [who, by]),
+    [
+      ['ai', 'MCP loopback · SSH reader'],
+      ['ai', 'SSH reader'],
+    ],
+  );
+  console.log('SSH CLI, JSON RPC, forced command, shell denial, MCP and the activity log passed.');
 } finally {
   for (const proc of [sshd, app])
     if (proc && proc.exitCode === null && !proc.signalCode) {

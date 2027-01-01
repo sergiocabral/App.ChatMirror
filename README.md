@@ -37,11 +37,13 @@ Run one instance at a time. `npm start` reconnects saved accounts and opens the 
 
 Web access starts **off**. Choose **W → E** and confirm to open [http://127.0.0.1:8787](http://127.0.0.1:8787). ChatMirror remembers this setting in both terminal and headless mode. **Anyone who can reach the port has full owner access, without a login.** Use only a trusted machine and a [private SSH tunnel](./docs/web.md#connecting-over-ssh).
 
+**Activity**, at the top of the page, shows who used ChatMirror, a person or an AI, and for what. It tells them apart by the way in and never has the text of a message. See [what it has and what it cannot tell](./docs/operations.md#activity).
+
 Choose **M → alias → L** for recent conversations. Select a number to read, then **E** to react or **R** to reply. **/** finds a name or known phone, **C** shows contacts without messages and **I** shows exact IDs. **F** in the Messages menu searches message text. Use **Enter** on the main menu to refresh account status and **S → alias → H** to request older history.
 
-### Upgrading to 1.9.0
+### Upgrading to 1.10.0
 
-Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. Everything goes on being saved until you [choose otherwise](./docs/operations.md#what-to-keep). Versions before 1.7.0 ignore these choices, so going back to one of them saves everything new again. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that earlier versions ignore, so you can go back. Reload any open web page.
+Stop ChatMirror, back up both folders, update the checkout, run `npm ci` and start with the same paths. There is no new pairing. The [activity log](./docs/operations.md#activity) begins at the first start. Everything goes on being saved until you [choose otherwise](./docs/operations.md#what-to-keep). Versions before 1.7.0 ignore these choices, so going back to one of them saves everything new again. Coming from 1.4.0 or earlier, the first synchronization reads the whole period once more, which may take hours in a large account. Earlier versions left out who wrote each message in the imported history of WhatsApp groups. The first start asks for those groups again, and then for their files that had failed. The phone sends them over its own connection, so keep it online and on Wi-Fi. The database only gains tables that earlier versions ignore, so you can go back. Reload any open web page.
 
 ### Upgrading to 1.2.1
 
@@ -68,6 +70,7 @@ With the app running, open a second terminal in the project folder. Replace `per
 ./bin/chatmirror chats keep --account personal-tg --kind channel --keep text
 ./bin/chatmirror cleanup preview --account personal-wa --older-than 30d --part media
 ./bin/chatmirror messages delete --account personal-mail --older-than 90d
+./bin/chatmirror activity list --who ai --limit 10
 ```
 
 Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output is JSON.
@@ -81,6 +84,7 @@ Use `./bin/chatmirror <area> <action>` with the flags shown by `--help`. Output 
 | `sync`        | `pause`, `resume`, `history`                                                    |
 | `web`         | `status`, `start [--port PORT]`, `stop` (local owner only)                      |
 | `cleanup`     | `preview`, `confirm`                                                            |
+| `activity`    | `list` (local owner only)                                                       |
 
 `messages delete`, `attachments release` and `cleanup preview` only show what would be removed, with a confirmation for the actual removal. Complete sign-in in the interactive menu or local web interface. See [CLI, SSH and MCP](./docs/remote.md) for sending files, checking delivery requests, `rpc`, `mcp` and the restricted SSH `gateway`.
 

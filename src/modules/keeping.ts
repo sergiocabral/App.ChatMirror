@@ -5,8 +5,19 @@ import { canonical, granted, linked, observe } from './addresses.ts';
 // What a chat keeps from now on. Without files, their names and sizes stay, and a person may ask for each one.
 export const keeps = ['everything', 'text', 'nothing'] as const;
 export type Keep = (typeof keeps)[number];
+export const keepNames: Record<Keep, string> = {
+  everything: 'everything',
+  text: 'text only',
+  nothing: 'nothing',
+};
 export const kinds = ['direct', 'group', 'supergroup', 'channel'] as const;
 export type Kind = (typeof kinds)[number];
+export const typeNames: Record<Kind, [one: string, many: string]> = {
+  direct: ['Direct', 'Direct chats'],
+  group: ['Group', 'Groups'],
+  supergroup: ['Supergroup', 'Supergroups'],
+  channel: ['Channel', 'Channels'],
+};
 // An inbox is always copied whole.
 export const offered: Record<Provider, Kind[]> = {
   whatsapp: ['direct', 'group', 'channel'],

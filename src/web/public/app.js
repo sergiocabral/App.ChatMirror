@@ -15,6 +15,7 @@ import {
 } from './ui.js';
 import { adopt } from './outbox.js';
 import { overview } from './accounts.js';
+import { activity } from './activity.js';
 import { administration } from './admin.js';
 import { conversation } from './chat.js';
 
@@ -40,6 +41,7 @@ $('theme').onclick = () => {
   theme(value);
 };
 $('settings').append(icon('settings'));
+$('activity').prepend(icon('clock'));
 $('home').prepend(icon('accounts'));
 $('chats').prepend(icon('chat'));
 function end() {
@@ -66,6 +68,7 @@ const admin = administration({
   open: (key) => go({ account: key }),
 });
 $('settings').onclick = () => attempt(admin.settings);
+$('activity').onclick = () => attempt((here) => activity({ accounts: readable, open: read }, here));
 
 // The accounts with something to read. Names change and even go to another account, so everything here goes by
 // the key. Before the first login, the key is the name.
@@ -127,6 +130,13 @@ function go(place, replace = false, shown = false) {
   const state = { ...place, depth: replace ? depth : depth + 1 };
   history[replace ? 'replaceState' : 'pushState'](state, '');
   if (!shown) show(state);
+}
+// A conversation from outside its list.
+function read(key, chat) {
+  closeDialog();
+  const mine = active?.key === key;
+  if (!mine || active.chat?.id !== chat.id)
+    go({ account: key, chat }, mine && (!narrow.matches || !!here().chat));
 }
 function home() {
   closeDialog();

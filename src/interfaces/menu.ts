@@ -19,6 +19,7 @@ import {
 } from '../core/model.ts';
 import { access, profiles, rights, setProfile, dropProfile, type Right } from '../core/access.ts';
 import { atomic, free, home } from '../core/disk.ts';
+import type { Door } from '../modules/activity.ts';
 import type { Entry } from '../modules/browse.ts';
 import {
   accountBlock,
@@ -99,7 +100,12 @@ export async function menu(api: Api) {
     check(Number.isSafeInteger(n) && n >= 0 && n < 1000000, 'Enter a non-negative whole number.');
     return n;
   };
-  const call = (op: string, args: Record<string, unknown>) => api.call('owner', op, args);
+  // Without a real terminal, it is a program that writes here.
+  const door: Door = { via: process.stdin.isTTY ? 'terminal' : 'command' };
+  const call = (op: string, args: Record<string, unknown>) => api.call('owner', op, args, door);
+  // What the menu does by itself leaves a line in the activity log too.
+  const log = <T>(op: string, args: Record<string, unknown>, act: () => T | Promise<T>) =>
+    api.activity.record(door, 'owner', op, args, act);
   const account = async () => {
     const id = await ask('Account alias: ');
     if (!id) throw back;
@@ -112,10 +118,12 @@ export async function menu(api: Api) {
     }
     let typed = false;
     if (a.active === 1) console.log('Trying the saved login first.');
-    await s.connect(a, () => {
-      typed = true;
-      return details(a);
-    });
+    await log('accounts.connect', { account: a.id }, () =>
+      s.connect(a, () => {
+        typed = true;
+        return details(a);
+      }),
+    );
     console.log(
       (typed ? 'Connected.' : 'Connected with the saved login.') +
         ' History synchronization runs in the background.',
@@ -180,7 +188,9 @@ export async function menu(api: Api) {
     const root = await ask('Mirror directory [' + clean(suggested) + ']: ');
     const days = await num('Initial history in days (0 = all available)', initialDays[provider]);
     const quota = await num('Mirror quota in MiB (0 = no account limit)', 0);
-    const a = store.add(alias, provider, root ? expand(root) : undefined, days, quota * 1024 ** 2);
+    const a = await log('accounts.add', { account: alias, provider }, () =>
+      store.add(alias, provider, root ? expand(root) : undefined, days, quota * 1024 ** 2),
+    );
     console.log('Account added. If the login fails, choose [I] to try again or [R] to remove it.');
     await pair(a);
   }
@@ -190,10 +200,7 @@ export async function menu(api: Api) {
     if (!name) return;
     if (profiles().includes(name)) {
       show(access(name));
-      if (await yes('Revoke this profile?')) {
-        dropProfile(name);
-        return;
-      }
+      if (await yes('Revoke this profile?')) return log('profiles.drop', { name }, () => dropProfile(name));
     }
     const accounts = list(await ask('Account aliases, comma separated (* includes future accounts): '));
     const chats: Record<string, string[]> = {};
@@ -206,13 +213,14 @@ export async function menu(api: Api) {
     const permissions = list((await ask('Permissions [read]: ')) || 'read') as Right[];
     check(permissions.every((p) => rights.includes(p)) && accounts.length, 'Invalid profile.');
     show({ name, accounts, chats, permissions });
-    if (await yes('Save profile?')) {
-      check(
-        !s.maintenance && accounts.every((id) => id === '*' || store.accounts().some((a) => a.id === id)),
-        'Account changed or unavailable.',
-      );
-      setProfile(name, { accounts, chats, permissions });
-    }
+    if (await yes('Save profile?'))
+      await log('profiles.save', { name, permissions }, () => {
+        check(
+          !s.maintenance && accounts.every((id) => id === '*' || store.accounts().some((a) => a.id === id)),
+          'Account changed or unavailable.',
+        );
+        setProfile(name, { accounts, chats, permissions });
+      });
   }
   // The messages of a chat or of a search, the newest first. A number chooses the one to react or reply to, so
   // the page stays as it was read until the person asks for another.
@@ -428,9 +436,13 @@ export async function menu(api: Api) {
     }
     if (choice !== 's') return;
     const quota = await num('Quota in MiB (0 = unlimited)', a.quota / 1024 ** 2);
-    const reserve = await num('Global free space reserve in MiB', store.settings.reserveBytes / 1024 ** 2);
-    store.settings.reserveBytes = reserve * 1024 ** 2;
-    atomic(path.join(home(), 'settings.json'), JSON.stringify(store.settings, null, 2) + '\n');
+    const old = store.settings.reserveBytes,
+      bytes = (await num('Global free space reserve in MiB', old / 1024 ** 2)) * 1024 ** 2;
+    if (bytes !== old)
+      await log('storage.reserve', { bytes }, () => {
+        store.settings.reserveBytes = bytes;
+        atomic(path.join(home(), 'settings.json'), JSON.stringify(store.settings, null, 2) + '\n');
+      });
     await call('accounts.configure', { account: a.id, quota: quota * 1024 ** 2 });
   }
   async function sync() {

@@ -46,6 +46,13 @@ export class Store {
  CREATE TABLE IF NOT EXISTS history(${owner},chat TEXT NOT NULL,since INTEGER NOT NULL,until INTEGER NOT NULL,PRIMARY KEY(account,chat));
  CREATE TABLE IF NOT EXISTS attempts(${owner},chat TEXT NOT NULL,id TEXT NOT NULL,tries INTEGER NOT NULL,after INTEGER NOT NULL,PRIMARY KEY(account,chat,id));
  CREATE TABLE IF NOT EXISTS keeping(${owner},scope TEXT NOT NULL,keep TEXT NOT NULL,PRIMARY KEY(account,scope));`);
+    // This one outlives the accounts, because it also tells who removed them.
+    this.db
+      .exec(`CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,since INTEGER NOT NULL,at INTEGER NOT NULL,
+  times INTEGER NOT NULL,via TEXT NOT NULL,profile TEXT NOT NULL,client TEXT NOT NULL,op TEXT NOT NULL,
+  account TEXT NOT NULL,chat TEXT NOT NULL,request TEXT NOT NULL,outcome TEXT NOT NULL,detail TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS latest ON activity(at);
+ CREATE INDEX IF NOT EXISTS unsettled ON activity(outcome) WHERE outcome IN ('started','unsure');`);
     // Earlier versions always write 1 here, so what they add is looked at again.
     if (this.one<{ user_version: number }>('PRAGMA user_version')!.user_version < 2)
       this.tx(() => this.review());

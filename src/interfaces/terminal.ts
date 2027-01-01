@@ -1,7 +1,7 @@
 import type { Entry, TypeUse, Use, View } from '../modules/browse.ts';
-import type { Keep, Kind } from '../modules/keeping.ts';
+import { keepNames, typeNames } from '../modules/keeping.ts';
 import { reactionSummary } from '../modules/reactions.ts';
-import { clean, dayMs, isoDay, type Account, type RecordData } from '../core/model.ts';
+import { bytes, clean, dayMs, isoDay, type Account, type RecordData } from '../core/model.ts';
 import type { Sessions } from '../core/sessions.ts';
 
 export function wrap(text: string, columns = process.stdout.columns || 80, indent = '') {
@@ -195,18 +195,6 @@ export async function conversations(
   }
 }
 
-function bytes(n: number) {
-  let i = 0;
-  for (; n >= 1024 && i < 4; i++) n /= 1024;
-  return Number(n.toFixed(n < 10 ? 1 : 0)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
-}
-const typeNames: Record<Kind, [one: string, many: string]> = {
-  direct: ['Direct', 'Direct chats'],
-  group: ['Group', 'Groups'],
-  supergroup: ['Supergroup', 'Supergroups'],
-  channel: ['Channel', 'Channels'],
-};
-const keepNames: Record<Keep, string> = { everything: 'everything', text: 'text only', nothing: 'nothing' };
 // The lines of a list that a person typed, such as 1,3-5.
 export function picked(typed: string, last: number) {
   const lines = new Set<number>();

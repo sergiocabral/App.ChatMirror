@@ -2766,3 +2766,193 @@ test('an inbox is added, read and cleaned without any way to send', async (t) =>
   await toast.getByText('Connected.').waitFor();
   assert.deepEqual(errors, []);
 });
+test('the activity log tells people from AIs, and a line opens its conversation', async (t) => {
+  const { page, click, chats, card, bubbles, box, left, dialog, store, api, errors } = await open(t);
+  const lines = dialog.locator('.log > .use, .log summary'),
+    head = page.locator('.thread-head'),
+    who = dialog.getByLabel('Who'),
+    what = dialog.getByLabel('What');
+  // Without the times, which are checked below.
+  const said = async () =>
+    (await lines.allInnerTexts()).map((text) =>
+      text
+        .split('\n')
+        .slice(1)
+        .join(' · ')
+        .replace(/ · since [^·]+/, ''),
+    );
+  const command = (op: string, args: object) => api.call('owner', op, { account: 'studio', ...args });
+  await click('Activity');
+  await dialog.getByText('Nobody did anything since this log began.').waitFor();
+  await click('Close');
+  for (const chat of ['room-0', 'room-1', 'room-2', 'room-3']) await command('messages.list', { chat });
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
+  await box.fill('On my way');
+  await box.press('Enter');
+  await left('On my way').waitFor();
+  await assert.rejects(command('messages.send', { chat: 'room-1', text: 'refused', key: 'refused' }));
+  await click('Activity');
+  await lines.nth(3).waitFor();
+  const refused =
+    'AI · Did not send a message · Alex Kim · studio · This person does not accept messages · command';
+  const mine = ['Sent a message', 'Read a conversation'].map(
+    (did) => `Person · ${did} · Maya Chen · studio · page`,
+  );
+  const series = 'AI · Read 4 conversations · Maya Chen, Sam Rivera, Alex Kim and 1 more · studio · command';
+  assert.deepEqual(await said(), [refused, ...mine, series]);
+
+  // Another choice moves nothing but the lines.
+  const places = () =>
+    page.locator('dialog, dialog h2, dialog select, .log, .log h3, .log .use >> nth=0').evaluateAll((all) =>
+      all.map((node) => {
+        const { x, y, width, height } = node.getBoundingClientRect();
+        return [x, y, width, height];
+      }),
+    );
+  const before = await places();
+  await who.selectOption('person');
+  await lines.nth(2).waitFor({ state: 'hidden' });
+  assert.deepEqual(await said(), mine);
+  assert.deepEqual(await places(), before);
+  await what.selectOption('actions');
+  await lines.nth(1).waitFor({ state: 'hidden' });
+  assert.deepEqual(await said(), mine.slice(0, 1));
+  // An answer that is lost changes neither the lines nor what is chosen.
+  await lose(page, 'activity.list');
+  await who.selectOption('ai');
+  await dialog.getByText('No answer from ChatMirror').waitFor();
+  assert.equal(await who.inputValue(), 'person');
+  assert.deepEqual(await said(), mine.slice(0, 1));
+  // A slow one does not take the place of what was chosen after it.
+  const release = await hold(page, 'activity.list');
+  await who.selectOption('ai');
+  await who.selectOption('');
+  await lines.nth(1).waitFor();
+  await release();
+  assert.deepEqual(await said(), [refused, mine[0]]);
+
+  // The keyboard opens a series and one of its conversations.
+  await what.selectOption('');
+  await lines.nth(3).focus();
+  await page.keyboard.press('Enter');
+  const inside = dialog.locator('details > .use:not(summary)');
+  await inside.nth(3).waitFor();
+  await inside.filter({ hasText: 'Sam Rivera' }).focus();
+  await page.keyboard.press('Enter');
+  await dialog.waitFor({ state: 'hidden' });
+  await head.getByText('Sam Rivera').waitFor();
+  assert.ok(await page.evaluate(() => document.activeElement !== document.body));
+  await click('Accounts');
+  await card('work').waitFor();
+  await click('Activity');
+  await lines.filter({ hasText: 'Did not send' }).click();
+  await head.getByText('Alex Kim').waitFor();
+  await page.goBack();
+  await card('work').waitFor();
+
+  // The lines go on to the first one, each of them once. What is gone opens nothing.
+  const now = Date.now();
+  const add = (minutes: number, span: number, times: number, op: string, more: string[]) =>
+    store.run(
+      `INSERT INTO activity(since,at,times,op,account,chat,via,profile,client,request,outcome,detail)
+ VALUES(?,?,?,?,?,?,'command','owner','','','done',?)`,
+      ...[now - (minutes + span) * 60000, now - minutes * 60000, times, op, ...more],
+    );
+  for (let n = 1; n <= 70; n++) add(n, 0, 1, 'messages.send', ['studio', 'room-1', '']);
+  for (let n = 100; n < 500; n++) add(n, 0, 1, 'messages.list', ['studio', 'room-' + (n % 4), '']);
+  add(3 * 1440, 47, 1200, 'messages.list', ['former', 'nobody', '']);
+  await click('Activity');
+  await who.selectOption('ai');
+  await dialog.getByText('Person', { exact: true }).first().waitFor({ state: 'hidden' });
+  const more = dialog.getByRole('button', { name: 'Show more' });
+  while (await more.isVisible()) {
+    const seen = await lines.count();
+    await more.click();
+    await lines.nth(seen).waitFor();
+  }
+  const last = lines.last();
+  assert.match(
+    await last.innerText(),
+    /\nRead a conversation · 1,200 times since [\d:]+( [AP]M)?\nNot in the archive · former · command$/,
+  );
+  assert.equal(await last.evaluate((node) => node.tagName), 'DIV');
+  const sent = (await said()).filter((line) => line === 'AI · Sent a message · Alex Kim · studio · command');
+  assert.equal(sent.length, 70);
+  const all = await dialog
+    .locator('.log .use:not(summary)')
+    .filter({ hasText: 'Read a conversation' })
+    .count();
+  assert.equal(all, 4 + 400 + 1);
+  assert.deepEqual(errors, []);
+});
+test('the activity log fits on a phone, and an open page does nothing by itself', async (t) => {
+  const { page, chats, click, bubbles, contact, dialog, hooks, store, api, errors } = await open(t, phone);
+  const name = 'שיחה עם שם ארוך מאוד ' + 'longword'.repeat(9);
+  hooks.studio!.contacts([{ id: 'long', name }]);
+  await hooks.studio!.receive(incoming('first', 'Hello', { chat: { id: 'long', name, kind: 'direct' } }));
+  const door = { via: 'mcp', client: 'an assistant with a long name to fit' } as const;
+  for (const chat of ['long', 'room-0', 'room-1', 'room-2'])
+    await api.call('owner', 'messages.list', { account: 'studio', chat }, door);
+  await chats('studio', 'Maya Chen');
+  await bubbles.nth(49).waitFor();
+  const lines = dialog.locator('.log > .use, .log summary');
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 700 });
+    await click('Activity');
+    await lines.nth(1).click();
+    await dialog.locator('details > button').nth(3).waitFor();
+    const wide = await page
+      .locator('#topbar, .bar, dialog, .log, .log *')
+      .evaluateAll((all) =>
+        all
+          .filter((n) => n.scrollWidth > n.clientWidth && getComputedStyle(n).display !== 'inline')
+          .map((n) => n.outerHTML.slice(0, 200)),
+      );
+    assert.deepEqual(wide, []);
+    const small = await page
+      .locator('#topbar button, dialog button, dialog select, summary')
+      .evaluateAll((all) =>
+        all
+          .filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44)
+          .map((b) => b.outerHTML.slice(0, 200)),
+      );
+    assert.deepEqual(small, []);
+    await click('Close');
+  }
+  await click('Activity');
+  await lines.nth(1).click();
+  await dialog.locator('details > button').filter({ hasText: 'Alex Kim' }).click();
+  await page.locator('.thread-head').getByText('Alex Kim').waitFor();
+  await page.goBack();
+  await contact('Maya Chen').click();
+  await bubbles.nth(49).waitFor();
+
+  // What an AI reads is no news for a page that is open, which asks for nothing else and leaves no line.
+  await round(page);
+  const asked: string[] = [];
+  page.on('request', (r) => asked.push(r.postDataJSON()?.op));
+  const count = () => store.one<{ n: number }>('SELECT count(*) AS n FROM activity')!.n;
+  const before = count();
+  for (const chat of ['room-0', 'room-1', 'room-2', 'room-3'])
+    await api.call('owner', 'messages.list', { account: 'weekend', chat });
+  await round(page);
+  await round(page);
+  assert.deepEqual([...new Set(asked)], ['overview']);
+  assert.equal(count(), before + 4);
+  // A message that arrives in the open conversation was not asked for either.
+  await hooks.studio!.receive(incoming('new', 'Are you there?'));
+  await bubbles.getByText('Are you there?').waitFor();
+  assert.equal(count(), before + 4);
+  // Nor after a person looked at the older ones, which is a part of the same reading.
+  const log = () => store.all('SELECT * FROM activity');
+  await page.getByRole('button', { name: 'Load older messages' }).click();
+  await bubbles.getByText('Archive needle').waitFor();
+  await round(page);
+  const read = log();
+  assert.equal(read.length, before + 4);
+  await hooks.studio!.receive(incoming('newer', 'Still there?'));
+  await bubbles.getByText('Still there?').waitFor();
+  assert.deepEqual(log(), read);
+  assert.deepEqual(errors, []);
+});

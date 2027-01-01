@@ -2,6 +2,7 @@ import { hash } from '../core/disk.ts';
 import {
   check,
   fold,
+  Partly,
   PublicError,
   Refused,
   target as recipient,
@@ -74,6 +75,8 @@ export function settle(m: Mirror, a: Account, id: string, reason?: string) {
   if (message) accept(m, a, r.key, message);
   else finish(m, a, r.key, 'accepted', { ...result, archived: false });
 }
+// The name of a request in the index. Nobody else can look it up or repeat it.
+export const requestId = (owner: string, key: string) => hash(owner + '\n' + key);
 export class Messenger {
   sessions: Sessions;
   files: Transfers;
@@ -170,7 +173,7 @@ export class Messenger {
     return mark === at.known ? { mark } : { ...stretch, mark };
   }
   receipt(owner: string, a: Account, key: string) {
-    const request = hash(owner + '\n' + key),
+    const request = requestId(owner, key),
       sent = this.owed.get(request);
     if (sent)
       try {
@@ -202,7 +205,7 @@ export class Messenger {
     check(text.trim() || upload, 'Provide text or an attachment.');
     check(!message || chat, 'Replies need an existing conversation.');
     const { s, m } = this.sessions;
-    const request = hash(owner + '\n' + key);
+    const request = requestId(owner, key);
     const file = upload ? this.files.entry(owner, a, upload) : undefined;
     if (file) check(file.size === file.bytes, 'Upload is incomplete.');
     const signature = hash(
@@ -303,7 +306,7 @@ export class Messenger {
       // Unlike a message, a reaction may be sent again without a doubt.
       throw error instanceof PublicError && !(error instanceof Uncertain)
         ? error
-        : new PublicError('Nobody confirmed this reaction. Try again.');
+        : new Partly('Nobody confirmed this reaction. Try again.');
     });
     return { chat, message, emoji };
   }

@@ -6,16 +6,16 @@
 
 `CHATMIRROR_HOME` selects the private directory. Set it consistently in the app and every local client, including SSH forced commands. It defaults to `~/.chatmirror`. Use a dedicated, local, owner-only directory. Startup sets directory permissions to 0700. Never set this variable to your home directory or an existing shared folder.
 
-| Location           | Contents                                                                                       |
-| ------------------ | ---------------------------------------------------------------------------------------------- |
-| `settings.json`    | Absolute default mirror parent, global `reserveBytes` and optional [web preferences](./web.md) |
-| `database.sqlite`  | Accounts, local message index, queued media, cleanup boundaries and send receipts              |
-| `sessions/<alias>` | Provider credentials, keys, email logins and Telegram app configuration                        |
-| `profiles/*.json`  | Permissions for restricted clients                                                             |
-| `control.sock`     | Live owner-only Unix socket                                                                    |
-| `uploads/`         | Short-lived files staged for sending                                                           |
+| Location           | Contents                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `settings.json`    | Absolute default mirror parent, global `reserveBytes` and optional [web preferences](./web.md)                   |
+| `database.sqlite`  | Accounts, local message index, queued media, cleanup boundaries, send receipts and the [activity log](#activity) |
+| `sessions/<alias>` | Provider credentials, keys, email logins and Telegram app configuration                                          |
+| `profiles/*.json`  | Permissions for restricted clients                                                                               |
+| `control.sock`     | Live owner-only Unix socket                                                                                      |
+| `uploads/`         | Short-lived files staged for sending                                                                             |
 
-Each account uses a separate mirror directory. The default is `~/ChatMirror/<WhatsApp, Telegram or Email>/<alias>`. A new destination must be empty, outside the clone, other accounts and private storage. Use real paths without symlinks. Keep the mirror writable only by the app owner. If a reader needs direct filesystem access, expose only the intended exported files read-only. Direct readers bypass application permissions.
+Each account uses a separate mirror directory. The default is `~/ChatMirror/<WhatsApp, Telegram or Email>/<alias>`. A new destination must be empty, outside the clone, other accounts and private storage. Use real paths without symlinks. Keep the mirror writable only by the app owner. If a reader needs direct filesystem access, expose only the intended exported files read-only. Direct readers bypass application permissions and leave no line in the [activity log](#activity).
 
 The mirror includes a manifest tying it to the original provider identity. Conversation folders get a stable suffix from the chat ID and keep their original names. `contact.json` carries chat metadata. Each UTC day has an ordered Markdown page. Indented text is message content. Hidden comments carry boundaries and metadata used for reindexing. Leave these files unchanged. Write notes elsewhere. Where a sender or a reaction only carries an address, the page shows the name that the account knows for it and the comment keeps the address. The app records observed edits and source deletions, retaining previously observed versions until local cleanup.
 
@@ -135,6 +135,37 @@ In this example, Rae changed a reaction and removed it the next day.
 - **Observed** marks the local observation time. Provider timestamps appear separately when available. Names can be missing or change. IDs and names in reactions are as private as the messages themselves.
 - Only reactions supplied by the provider can be shown. An old import may contain just the current state. Events received before their message wait in memory while ChatMirror runs, up to 2,048 pending updates per account. Missing or excluded messages never create standalone reaction entries.
 - To upgrade from 1.0.0, stop the app, back up private storage and mirror folders together, update the checkout, run `npm ci` and start with the same paths. No database migration, archive rebuild or fresh pairing is required by this change. Reactions discarded by an earlier version can appear only if delivered again.
+
+## Activity
+
+ChatMirror keeps a log of who used it, a person or an AI, and for what. The owner opens it with **Activity**, at the top of the [page](./web.md), or with a command. No access profile can read it.
+
+```sh
+chatmirror activity list
+chatmirror activity list --who ai --only actions --limit 10
+```
+
+The way in tells them apart. A command, an SSH key and an MCP client cannot pass for a person, whatever they say about themselves.
+
+| Way in                                                  | Shows as                                     |
+| ------------------------------------------------------- | -------------------------------------------- |
+| The page, and the menu in a terminal                    | **Person**                                   |
+| A command on the same machine                           | **AI**, `command`                            |
+| An SSH key [of its own](./remote.md#restricted-ssh-key) | **AI**, `SSH` and the name of the profile    |
+| [MCP](./remote.md#mcp-over-stdio)                       | **AI**, `MCP` and the name the program gives |
+
+- **Each action has its line**: what was sent, deleted or reacted to, what a chat keeps, and the changes to accounts, access profiles and the page. One that did not work comes with the reason. After _Tried to_, it may have been done, at least in part: the provider did not confirm a message, or a deletion stopped halfway. The line of a message changes if the answer comes later. After _Started to_, either it is still in progress or ChatMirror stopped in the middle.
+- **Readings take one line per hour** for each conversation: one for reading it, one for searching and one for downloading files. Programs also have one for listing conversations. The line of a program counts the times. A conversation that stays open on the page is one reading, also while new messages arrive.
+- **It never has** the text of a message, what somebody searched, the name of a file, a password or a code. Previews, questions about the state and the updates that an open page asks for by itself leave no line.
+- A line leaves by itself after a year. Before that, only [erasing everything](#erase-everything) removes it. The lines of an account stay when the account is removed, and follow it when it gets another name.
+
+It cannot tell everything:
+
+- It does not know who the person was, because the page has no login. Programs that use commands on the same machine look alike too. Give each one an SSH key or MCP to tell them apart.
+- A script, or a person who types a command, counts as an AI. Whatever uses the page or the menu in a terminal counts as a person, also an AI that controls a browser or a terminal.
+- Whoever opens the files of the mirror directly leaves no line. To see everything that a program reads, let it read only through ChatMirror.
+- It knows nothing of what happens on the phone or happened before 1.10.0.
+- Whoever can write to the private directory can also change the log.
 
 ## Local cleanup
 

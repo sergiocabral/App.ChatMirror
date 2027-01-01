@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { z } from 'zod';
 import { check, PublicError, safeError, target, type Pair } from '../core/model.ts';
-import type { Sessions } from '../core/sessions.ts';
+import type { Api } from '../interfaces/api.ts';
 
 // Use the same encoder as the terminal, without ANSI escapes, a remote image or a URL containing the QR.
 const QRCode = createRequire(import.meta.url)('qrcode-terminal/vendor/QRCode') as new (
@@ -38,9 +38,10 @@ const over = (job: Pairing) => ['connected', 'error'].includes(job.step.state);
 
 export class Pairings {
   private current?: Pairing;
-  async start(s: Sessions, input: unknown) {
+  async start(api: Api, input: unknown) {
     const { account, ...login } = fields.parse(input);
-    const a = s.s.account(account);
+    const s = api.sessions,
+      a = s.s.account(account);
     check(!s.clients.get(account)?.ready, 'Account already connected.');
     check(
       !login.phone || /^\+[1-9]\d{6,14}$/.test(login.phone),
@@ -95,15 +96,16 @@ export class Pairings {
       job.answer = undefined;
       job.step = step;
     };
-    job.finished = s.connect(a, pair).then(
-      () =>
-        finish(
-          s.clients.get(account)?.ready
-            ? { state: 'connected' }
-            : { state: 'error', text: 'Pairing interrupted.' },
-        ),
-      (error) => finish({ state: 'error', text: safeError(error) }),
-    );
+    const connect = async () => {
+      await s.connect(a, pair);
+      check(s.clients.get(account)?.ready, 'Pairing interrupted.');
+    };
+    job.finished = api.activity
+      .record({ via: 'page' }, 'owner', 'accounts.connect', { account }, connect)
+      .then(
+        () => finish({ state: 'connected' }),
+        (error) => finish({ state: 'error', text: safeError(error) }),
+      );
     job.expiry = setTimeout(() => {
       if (this.current === job) void this.close();
     }, 300000).unref();

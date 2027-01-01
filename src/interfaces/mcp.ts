@@ -1,6 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { actions } from './api.ts';
+import { actions, ownerOnly } from './api.ts';
 import { access } from '../core/access.ts';
 import { safeError } from '../core/model.ts';
 import { rpc } from './ipc.ts';
@@ -8,10 +8,10 @@ import pkg from '../../package.json' with { type: 'json' };
 
 export async function mcp(profile: string) {
   const server = new McpServer({ name: 'chatmirror', version: pkg.version });
-  const invoke = rpc(profile);
+  const invoke = rpc(profile, () => server.server.getClientVersion()?.name);
   const rights = access(profile).permissions;
   for (const [method, action] of Object.entries(actions)) {
-    if (!rights.includes(action.right) || (method === 'chats.map' && profile !== 'owner')) continue;
+    if (!rights.includes(action.right) || (ownerOnly.includes(method) && profile !== 'owner')) continue;
     server.registerTool(
       method.replace('.', '_'),
       {
@@ -21,7 +21,7 @@ export async function mcp(profile: string) {
           readOnlyHint:
             ['read', 'download'].includes(action.right) ||
             method.endsWith('.preview') ||
-            ['chats.map', 'chats.reactions'].includes(method),
+            [...ownerOnly, 'chats.reactions'].includes(method),
           destructiveHint: [
             'cleanup.confirm',
             'attachments.release',

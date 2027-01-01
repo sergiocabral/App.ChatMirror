@@ -167,7 +167,7 @@ export class LoginRequired extends PublicError {
     this.reason = reason;
   }
 }
-// A connection problem that may pass by itself.
+// A problem that may pass by itself, like one of the connection.
 export class Temporary extends PublicError {}
 export class Refused extends PublicError {}
 // No other try would bring this file. It may also end the wait of the others.
@@ -183,6 +183,16 @@ export class Uncertain extends PublicError {
   constructor(sent?: Sent) {
     super('Delivery uncertain. Check the chat and operation status before sending anything again.');
     this.sent = sent;
+  }
+}
+// It stopped halfway, so nobody can say that nothing was done.
+export class Partly extends PublicError {}
+// For what comes after the point of no return.
+export async function partly<T>(act: () => T | Promise<T>) {
+  try {
+    return await act();
+  } catch (error) {
+    throw new Partly(safeError(error));
   }
 }
 // Who has a file did not answer. This counts as a try, and there is something to say until the next one.
@@ -217,6 +227,11 @@ export function safeError(
   return code === 'EACCES' ? 'Access denied. Check directory permissions.' : other;
 }
 export const GiB = 1024 ** 3;
+export function bytes(n: number) {
+  let i = 0;
+  for (; n >= 1024 && i < 4; i++) n /= 1024;
+  return Number(n.toFixed(n < 10 ? 1 : 0)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i];
+}
 export const dayMs = 86400000;
 export const isoDay = (date: number) => new Date(date).toISOString().slice(0, 10);
 export const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
