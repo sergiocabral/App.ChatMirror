@@ -528,11 +528,13 @@ test('what is refused before its last step has a line too', async (t) => {
     assert.match((await (await post(op, args)).json()).error, /Upload unavailable/);
   assert.deepEqual(await told(api), lines);
   // A program may stop there.
-  await assert.rejects(rpc('owner')('messages.send', message), /Upload unavailable/);
-  assert.equal(
-    (await told(api))[0],
+  for (const [op, args] of Object.entries({ 'attachments.upload': file_, 'messages.send': message }))
+    await assert.rejects(rpc('owner')(op, args), /Upload unavailable/);
+  assert.deepEqual(await told(api), [
     'ai · command · Did not send a message · Alex Kim · Upload unavailable.',
-  );
+    'ai · command · Did not send a message · studio · Upload unavailable.',
+    ...lines,
+  ]);
 });
 test('nothing that somebody wrote, searched or typed enters the log', async (t) => {
   const { api, start, store } = await service(t);

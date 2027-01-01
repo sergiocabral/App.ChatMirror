@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { check, GiB, clean, Temporary, type Account, type FileInput } from '../core/model.ts';
+import { check, GiB, clean, Lost, Temporary, type Account, type FileInput } from '../core/model.ts';
 import { free, home, filePath } from '../core/disk.ts';
 import type { Mirror } from './mirror.ts';
 
@@ -54,9 +54,8 @@ export class Transfers {
   }
   entry(owner: string, a: Account, id: string) {
     const r = this.pending.get(id);
-    // A restart takes the files on their way in with it, and they may come again.
     if (r?.owner !== owner || r.account !== a.id || r.lock || r.expires <= Date.now())
-      throw new Temporary('Upload unavailable.');
+      throw new Lost('Upload unavailable.');
     return r;
   }
   append(

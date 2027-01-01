@@ -5,6 +5,7 @@ import {
   check,
   clean,
   dayMs,
+  Lost,
   Partly,
   providerNames,
   PublicError,
@@ -188,8 +189,8 @@ export class Activity {
       this.aside(() => this.done(mark, id, args, result, person));
       return result;
     } catch (error) {
-      // The page sends a lost file again, and whoever lost an answer in the middle of one goes on from there.
-      const again = error instanceof Temporary && args.upload && (step || person);
+      // Whoever lost an answer in the middle of a file goes on from there, and the page sends a lost file again.
+      const again = (step && error instanceof Temporary) || (door.via === 'page' && error instanceof Lost);
       this.aside(() => (again ? id && this.drop(id) : this.failed(mark, id, error)));
       throw error;
     } finally {

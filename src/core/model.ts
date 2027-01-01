@@ -170,6 +170,8 @@ export class LoginRequired extends PublicError {
 // A problem that may pass by itself, like one of the connection.
 export class Temporary extends PublicError {}
 export class Refused extends PublicError {}
+// A file on its way in that is no longer here. It has to come again from the beginning.
+export class Lost extends PublicError {}
 // No other try would bring this file. It may also end the wait of the others.
 export class Gone extends PublicError {
   others: boolean;
