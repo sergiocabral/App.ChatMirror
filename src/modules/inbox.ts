@@ -1,6 +1,6 @@
 import { sessionDir } from '../core/disk.ts';
 import type { Previews } from '../core/maintenance.ts';
-import { check, dayMs, type Account } from '../core/model.ts';
+import { check, dayMs, partly, type Account } from '../core/model.ts';
 import { cutoff } from './cleanup.ts';
 import type { Mirror } from './mirror.ts';
 
@@ -102,12 +102,14 @@ export async function deleteEmails(
   const { discard } = await import('../providers/email.ts');
   const { moved, absent } = await discard(sessionDir(a.id), emails, removed);
   const gone = new Set([...moved, ...absent]);
-  if (m.store.account(a.id).active !== -1) {
-    m.store.tx(() => {
-      for (const r of select(m, a, selection, now))
-        if (gone.has(emailId(r.id))) m.drop(a, m.row(a, r.chat, r.id)!);
-    });
-    m.flush(a, -1, true);
-  }
-  return { ...report, alreadyRemoved: absent.length, confirmation: null, deleted: moved.length };
+  return partly(() => {
+    if (m.store.account(a.id).active !== -1) {
+      m.store.tx(() => {
+        for (const r of select(m, a, selection, now))
+          if (gone.has(emailId(r.id))) m.drop(a, m.row(a, r.chat, r.id)!);
+      });
+      m.flush(a, -1, true);
+    }
+    return { ...report, alreadyRemoved: absent.length, confirmation: null, deleted: moved.length };
+  });
 }

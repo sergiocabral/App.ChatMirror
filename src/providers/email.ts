@@ -14,6 +14,7 @@ import {
   dayMs,
   LoginRequired,
   Gone,
+  Partly,
   PublicError,
   wait,
   type Chat,
@@ -232,7 +233,7 @@ export async function discard(dir: string, ids: string[], removed: Set<string>) 
     };
   } catch (e) {
     if (e instanceof PublicError) throw e;
-    throw new PublicError('The deletion was interrupted. Preview and confirm again to finish it.');
+    throw new Partly('The deletion was interrupted. Preview and confirm again to finish it.');
   } finally {
     await disconnect(imap);
   }

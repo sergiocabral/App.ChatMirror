@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { check, GiB, clean, type Account, type FileInput } from '../core/model.ts';
+import { check, GiB, clean, Lost, Temporary, type Account, type FileInput } from '../core/model.ts';
 import { free, home, filePath } from '../core/disk.ts';
 import type { Mirror } from './mirror.ts';
 
@@ -54,10 +54,8 @@ export class Transfers {
   }
   entry(owner: string, a: Account, id: string) {
     const r = this.pending.get(id);
-    check(
-      r && r.owner === owner && r.account === a.id && !r.lock && r.expires > Date.now(),
-      'Upload unavailable.',
-    );
+    if (r?.owner !== owner || r.account !== a.id || r.lock || r.expires <= Date.now())
+      throw new Lost('Upload unavailable.');
     return r;
   }
   append(
@@ -106,7 +104,8 @@ export class Transfers {
     }
     const r = this.entry(owner, a, upload);
     // Whoever lost the last answer goes on from here.
-    check(r.bytes === offset, 'Upload offset mismatch. The next offset is ' + r.bytes + '.');
+    if (r.bytes !== offset)
+      throw new Temporary('Upload offset mismatch. The next offset is ' + r.bytes + '.');
     check(r.bytes + buf.length <= r.size, 'Upload size mismatch.');
     fs.writeFileSync(r.file.path, buf, { flag: offset ? 'a' : 'wx', mode: 0o600 });
     r.bytes += buf.length;

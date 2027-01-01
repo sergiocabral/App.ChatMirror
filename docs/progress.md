@@ -109,3 +109,12 @@
 - A sign-out from WhatsApp now waits until the connection ends, so that it is not lost when the process ends right after. If WhatsApp does not answer, ChatMirror no longer says that it signed out.
 - The copy that the WhatsApp library makes of a file on its way out now stays in the private folder. Before, a sudden end could leave it in the temporary folder of the system.
 - Starting without the packages now says to run `npm install`.
+
+## 1.10.0
+
+- Added [Activity](./operations.md#activity), a log of who used ChatMirror, a person or an AI, and for what. The page shows it at the top, and `activity.list` gives it to the local owner in the CLI, RPC and MCP. Before, nobody could tell what a program had read or done here.
+- The service tells a person from an AI by the way in: the page and the menu in a terminal, or a command, an SSH profile and MCP. What a program says about itself never makes it a person, nor does writing into the menu without a terminal. There is no new permission and no login.
+- An action has its line before it begins, so that one that was interrupted shows too. What may already be done in part never shows as something that was not. A late answer of the provider completes its line. Readings of the same conversation within an hour share one line, and a conversation that stays open on the page is one reading.
+- The log never has the text of a message, what was searched, file names, passwords or codes, only the addresses of chats. Their names come from the archive when somebody looks. Lines leave after a year.
+- A problem with the log never holds back what was asked for. Its lines are no news for an open page, which goes on asking only whether something changed.
+- The new table is ignored by earlier versions, so an update can be undone. Tested with fake providers through every way in, including a real terminal, and in Chromium at desktop and phone sizes, including slow and lost answers and keyboard use.

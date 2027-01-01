@@ -115,7 +115,6 @@ export async function cli(argv: string[]) {
     return;
   }
   if (argv[0] === 'web') {
-    check(profile === 'owner', 'Only the local owner can control the web interface.');
     const args = argv.filter((v) => v !== '--json');
     const [, action, flag, n] = args;
     check(

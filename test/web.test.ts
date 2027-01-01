@@ -13,29 +13,8 @@ import { WebServer } from '../src/web/server.ts';
 import { wait } from '../src/core/model.ts';
 import { observe } from '../src/modules/addresses.ts';
 import { ImapServer } from './imap-fixture.ts';
-import { fixture, reserve, unused } from './web-fixture.ts';
+import { fixture, panel, reserve, unused } from './web-fixture.ts';
 
-async function panel(base: string) {
-  const home = await fetch(base);
-  assert.match(home.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
-  assert.equal(home.headers.get('cache-control'), 'no-store');
-  const token = (await home.text()).match(/name="chatmirror" content="([^"]+)"/)?.[1];
-  assert.ok(token);
-  const headers = { 'X-ChatMirror': token, 'content-type': 'application/json', origin: base };
-  const post = (op: string, args: unknown = {}, override: Record<string, string> = {}) =>
-    fetch(base + '/api', {
-      method: 'POST',
-      headers: { ...headers, ...override },
-      body: JSON.stringify({ op, args }),
-    });
-  const call = async (op: string, args: unknown = {}) => {
-    const res = await post(op, args);
-    const body = (await res.json()) as any;
-    assert.equal(res.status, 200, op + ' ' + body.error);
-    return body;
-  };
-  return { token, post, call };
-}
 test('owner web settings default off, persist through menu and service restarts, and never bypass the gateway', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-web-service-'));
   process.env.CHATMIRROR_HOME = tmp;
@@ -245,8 +224,8 @@ test('the page asks for a stretch of a conversation, and for the rest only when 
   assert.deepEqual((await page({ since: at, until: middle.rows[0].at })).ids, middle.ids);
   assert.equal((await post('messages.page', { ...room, around: 'nothing' })).status, 400);
   // What the page already shows does not come again.
-  const { mark } = await page();
-  assert.deepEqual(await call('messages.page', { ...room, known: mark }), { mark });
+  const { mark, reading } = await page();
+  assert.deepEqual(await call('messages.page', { ...room, reading, known: mark }), { mark });
   hooks.studio!.edit('room-3', 'answer', 'Much later', Date.now());
   const edited = await page({ known: mark });
   assert.equal(edited.rows[0].text, 'Much later');

@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { setImmediate as turn } from 'node:timers/promises';
 import type { Previews } from '../core/maintenance.ts';
-import { check, dayMs, isoDay, type Account, type RecordData } from '../core/model.ts';
+import { check, dayMs, isoDay, partly, type Account, type RecordData } from '../core/model.ts';
 import { leftOut, within, type Scope } from './keeping.ts';
 import { record, type Row, type Part, type Mirror } from './mirror.ts';
 import { render } from './transcript.ts';
@@ -136,9 +136,12 @@ export class Cleanup {
         );
       }
     });
-    this.m.manifest(a);
-    // The choice is safe in the index. Rewriting thousands of pages may take a while.
-    return this.m.flushAll(a).then(() => ({ account: a.id, cleaned: true, ...counts }));
+    return partly(async () => {
+      this.m.manifest(a);
+      // The choice is safe in the index. Rewriting thousands of pages may take a while.
+      await this.m.flushAll(a);
+      return { account: a.id, cleaned: true, part: cut.part, ...counts };
+    });
   }
 }
 
@@ -178,9 +181,9 @@ export async function release(
   if (confirmation) return { ...report, confirmation, deleted: 0 };
   m.verify(a);
   let deleted = 0;
-  for (let i = 0; i < rows.length; i += 200) {
+  const some = (part: typeof rows) =>
     s.tx(() => {
-      for (const { chat, id } of rows.slice(i, i + 200)) {
+      for (const { chat, id } of part) {
         // The rest of the program works between these steps, and the person may have chosen again.
         const r = m.row(a, chat, id);
         if (!r?.bytes || m.keeps(a, { id: chat }) === 'everything') continue;
@@ -193,8 +196,12 @@ export async function release(
         deleted++;
       }
     });
-    await turn();
-  }
-  await m.flushAll(a);
-  return { ...report, confirmation: null, deleted };
+  return partly(async () => {
+    for (let i = 0; i < rows.length; i += 200) {
+      some(rows.slice(i, i + 200));
+      await turn();
+    }
+    await m.flushAll(a);
+    return { ...report, confirmation: null, deleted };
+  });
 }

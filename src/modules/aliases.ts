@@ -55,7 +55,7 @@ export function rename(s: Store, plan: ReturnType<typeof renamePlan>) {
       s.run('UPDATE accounts SET id=?,root=? WHERE id=?', newAlias, root, account).changes === 1,
       'Account changed.',
     );
-    // The tables added since 1.5.0 follow by themselves.
+    // The other tables added since 1.5.0 follow by themselves.
     for (const table of [
       'chats',
       'messages',
@@ -65,6 +65,7 @@ export function rename(s: Store, plan: ReturnType<typeof renamePlan>) {
       'garbage',
       'unified',
       'chat_addresses',
+      'activity',
     ])
       s.run('UPDATE ' + table + ' SET account=? WHERE account=?', newAlias, account);
   });

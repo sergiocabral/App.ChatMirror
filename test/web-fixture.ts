@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -27,6 +28,28 @@ export async function unused() {
   return port;
 }
 
+// What a page does, without a browser.
+export async function panel(base: string) {
+  const home = await fetch(base);
+  assert.match(home.headers.get('content-security-policy') || '', /frame-ancestors 'none'/);
+  assert.equal(home.headers.get('cache-control'), 'no-store');
+  const token = (await home.text()).match(/name="chatmirror" content="([^"]+)"/)?.[1];
+  assert.ok(token);
+  const headers = { 'X-ChatMirror': token, 'content-type': 'application/json', origin: base };
+  const post = (op: string, args: unknown = {}, override: Record<string, string> = {}) =>
+    fetch(base + '/api', {
+      method: 'POST',
+      headers: { ...headers, ...override },
+      body: JSON.stringify({ op, args }),
+    });
+  const call = async (op: string, args: unknown = {}) => {
+    const res = await post(op, args);
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, op + ' ' + body.error);
+    return body;
+  };
+  return { token, post, call };
+}
 export async function fixture(t: TestContext) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cm-web-'));
   const prior = process.env.CHATMIRROR_HOME;

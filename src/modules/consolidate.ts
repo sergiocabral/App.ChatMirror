@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { access, allowedChats, profiles } from '../core/access.ts';
 import { filePath, free, home, sessionDir, within, hash } from '../core/disk.ts';
 import { checkDirectory, commitMaintenance, exists, profileChanges, type Move } from '../core/maintenance.ts';
-import { check, safeError, type Account, type Chat } from '../core/model.ts';
+import { check, Partly, safeError, type Account, type Chat } from '../core/model.ts';
 import type { Store } from '../core/store.ts';
 import {
   address,
@@ -277,6 +277,11 @@ export function consolidate(s: Store, a: Account, confirmation?: string) {
   );
   s.run('DELETE FROM consolidation_preview WHERE account=?', a.id);
   stage(s, a, changes, oldBytes);
-  mirror.flush(a, -1);
+  try {
+    mirror.flush(a, -1);
+  } catch (error) {
+    // The conversations are already one.
+    throw new Partly(safeError(error));
+  }
   return { ...report, confirmation: undefined, applied: true };
 }

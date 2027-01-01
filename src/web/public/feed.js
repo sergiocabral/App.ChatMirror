@@ -77,11 +77,12 @@ function missing({ media: { removed, error }, download, deleted }) {
     return 'Waiting for the phone, the only one that still has this file.';
   return error ? 'Not downloaded yet. It is tried again by itself.' : 'Waiting to download.';
 }
-function media(account, m) {
+function media(account, m, reading) {
   const file = { ...m.media, name: bare(m.media.name) },
     [type] = file.mime.split('/');
   const ticket = async (download) =>
-    (await call('media.ticket', { account, chat: m.chat.id, message: m.id, download })).path;
+    (await call('media.ticket', { account, chat: m.chat.id, message: m.id, download, reading: reading() }))
+      .path;
   const save = async () => {
     const link = el('a');
     link.href = await ticket(true);
@@ -339,6 +340,8 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
     starting,
     // How the service named the stretch that is here.
     mark,
+    // And the line of this visit in the activity log. What comes by itself has no other.
+    reading,
     turn = Promise.resolve();
   const nearEnd = () => !newer && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90;
   let end = true;
@@ -440,7 +443,7 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
         },
       ],
       ['note', note, () => muted(note)],
-      ['media', m.media && [m.media, m.download], () => media(account, m)],
+      ['media', m.media && [m.media, m.download], () => media(account, m, () => reading)],
       [
         'text',
         (m.text || m.trimmed) && [m.text, m.trimmed, m.id === focus],
@@ -525,6 +528,7 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
         if (mine === version) throw e;
       });
       if (mine !== version) return;
+      reading = result.reading ?? reading;
       // The conversation may have got its current address meanwhile.
       const first = result.rows?.[0];
       if (first && first.chat.id !== chat) moved(first.chat.id);
@@ -624,7 +628,7 @@ export function messageFeed({ account, label, receiveOnly, reply, remove, queue,
     if (!chat) return;
     if (!rows.length) return starting ?? start(aim);
     return inTurn(
-      () => ({ since: rows.at(-1).at, ...(newer && { until: rows[0].at }), known: mark }),
+      () => ({ since: rows.at(-1).at, ...(newer && { until: rows[0].at }), known: mark, reading }),
       (result) => {
         // Nothing changed, except maybe the day.
         if (!result.rows) return draw();

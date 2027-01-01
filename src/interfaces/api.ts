@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { check, initialDays, providers, PublicError, type Account, type Provider } from '../core/model.ts';
 import { access, allowChat, allowedChats, permitted, type Right } from '../core/access.ts';
+import { Activity, type Door } from '../modules/activity.ts';
 import { renamePlan, rename } from '../modules/aliases.ts';
 import { Previews } from '../core/maintenance.ts';
 import { Sessions } from '../core/sessions.ts';
@@ -77,6 +78,20 @@ add('chats.map', 'manage', 'Local owner only. List retired chat IDs and their re
   account,
   ...page,
 });
+add(
+  'activity.list',
+  'manage',
+  'Local owner only. List who used ChatMirror, a person or an AI, and for what, the latest first. It has no message, searched text or file name.',
+  {
+    who: z.enum(['person', 'ai']).optional(),
+    only: z.enum(['actions', 'readings']).optional(),
+    account: account.optional(),
+    limit: page.limit,
+    before: str.optional().describe('The next value of the page before'),
+  },
+);
+// No profile gets these, whatever its rights are.
+export const ownerOnly = ['chats.map', 'activity.list'];
 add(
   'chats.browse',
   'read',
@@ -206,17 +221,20 @@ export class Api {
   sessions: Sessions;
   cleanup: Cleanup;
   messenger: Messenger;
+  activity: Activity;
   constructor(sessions: Sessions) {
     this.sessions = sessions;
     this.cleanup = new Cleanup(sessions.m);
     this.messenger = new Messenger(sessions);
+    this.activity = new Activity(sessions.s);
   }
   previews = new Previews();
   web?: WebServer;
   // Set by a process that can close itself.
   quit?: () => unknown;
   calls = 0;
-  async call(owner: string, op: string, input: unknown) {
+  // Whoever says nothing about the way in counts as a command.
+  async call(owner: string, op: string, input: unknown, door: Door = { via: 'command' }) {
     if (op === 'app.quit') {
       check(owner === 'owner' && this.quit, 'Only the local owner can close ChatMirror.');
       return this.quit();
@@ -225,16 +243,18 @@ export class Api {
       !this.sessions.maintenance && !this.sessions.s.one('SELECT id FROM maintenance'),
       'Maintenance in progress or recovery required.',
     );
-    if (op.startsWith('web.')) {
-      check(owner === 'owner' && this.web, 'Only the local owner can control the web interface.');
-      return this.web.control(op, input);
-    }
-    this.calls++;
-    try {
-      return await this.execute(owner, op, input);
-    } finally {
-      this.calls--;
-    }
+    return this.activity.record(door, owner, op, input, async () => {
+      if (op.startsWith('web.')) {
+        check(owner === 'owner' && this.web, 'Only the local owner can control the web interface.');
+        return this.web.control(op, input);
+      }
+      this.calls++;
+      try {
+        return await this.execute(owner, op, input);
+      } finally {
+        this.calls--;
+      }
+    });
   }
   private async maintenance(a: Account, commit: () => string) {
     this.messenger.files.reap();
@@ -252,6 +272,7 @@ export class Api {
     check(Object.hasOwn(actions, op), 'Unknown operation.');
     const { schema, right } = actions[op];
     check(p.permissions.includes(right), 'Permission denied.');
+    check(owner === 'owner' || !ownerOnly.includes(op), 'Local owner only.');
     const params = schema.safeParse(input);
     if (!params.success)
       throw new PublicError(
@@ -272,6 +293,7 @@ export class Api {
           if (allowedChats(p, a.id)) return { id: a.id, provider: a.provider, status: status.status };
           return owner === 'owner' ? { ...status, root: a.root } : status;
         });
+    if (op === 'activity.list') return this.activity.list(v as Parameters<Activity['list']>[0]);
     if (op === 'cleanup.preview') {
       const before = cutoff(v.olderThan);
       const accounts = store
@@ -344,9 +366,9 @@ export class Api {
         return { id: a.id, status: 'Local login required. Select Connect in the terminal.' };
       case 'accounts.remove':
         check(v.confirm === a.id, 'Repeat the alias to confirm removal.');
+        this.activity.settle();
         return s.remove(a, v.keep === 'files');
       case 'chats.map':
-        check(owner === 'owner', 'Local owner only.');
         return store.all(
           'SELECT phone AS retired,lid AS current FROM chat_addresses WHERE account=? ORDER BY phone LIMIT ? OFFSET ?',
           a.id,

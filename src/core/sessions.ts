@@ -4,6 +4,7 @@ import {
   check,
   dayMs,
   LoginRequired,
+  partly,
   PublicError,
   safeError,
   Temporary,
@@ -294,20 +295,22 @@ export class Sessions {
     if (missing && files && a.active) throw new FolderMissing();
     this.s.run('UPDATE accounts SET active=0,paused=0 WHERE id=?', a.id);
     const loggedOut = await this.stop(a, true);
-    const fresh = this.s.account(a.id);
-    // What arrived waits for the folder.
-    if (!missing) while (this.archive(fresh)) await turn();
-    if (files && a.identity) {
-      check(
-        missing || !this.arrivals.any(a),
-        'Messages still wait to be archived. Free space and try again.',
-      );
-      if (!missing) await this.m.flushAll(fresh);
-      this.m.detach(fresh);
-    }
-    fs.rmSync(sessionDir(a.id), { recursive: true, force: true });
-    this.forget(a.id);
-    if (!a.identity) this.s.run('DELETE FROM accounts WHERE id=?', a.id);
+    await partly(async () => {
+      const fresh = this.s.account(a.id);
+      // What arrived waits for the folder.
+      if (!missing) while (this.archive(fresh)) await turn();
+      if (files && a.identity) {
+        check(
+          missing || !this.arrivals.any(a),
+          'Messages still wait to be archived. Free space and try again.',
+        );
+        if (!missing) await this.m.flushAll(fresh);
+        this.m.detach(fresh);
+      }
+      fs.rmSync(sessionDir(a.id), { recursive: true, force: true });
+      this.forget(a.id);
+      if (!a.identity) this.s.run('DELETE FROM accounts WHERE id=?', a.id);
+    });
     return {
       id: a.id,
       retained: files ? 'files' : 'offline',

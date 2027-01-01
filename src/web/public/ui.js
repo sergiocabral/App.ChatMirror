@@ -34,6 +34,7 @@ const paths = {
   play: 'M7 4v16l13-8Z',
   folder: 'M3 6q0-1 1-1h5l2 3h9q1 0 1 1v9q0 1-1 1H4q-1 0-1-1Z',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13m-8 4v5m4-5v5',
+  open: 'm6 9 6 6 6-6',
 };
 export const $ = (id) => document.getElementById(id);
 export function el(tag, cls, ...children) {
@@ -415,7 +416,8 @@ async function renew(old) {
   return true;
 }
 // These start to answer at once, unless the connection is frozen.
-const quick = /^(overview|chats\.(browse|news)|messages\.(page|search|status)|pair\.poll|web\.status)$/;
+const quick =
+  /^(overview|activity\.list|chats\.(browse|news)|messages\.(page|search|status)|pair\.poll|web\.status)$/;
 export async function call(op, args = {}, renewed = false) {
   const mine = token;
   const { res, data } = await request(

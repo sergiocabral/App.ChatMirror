@@ -7,6 +7,7 @@ import { atomic, home, free, hash } from '../core/disk.ts';
 import { check, PublicError, safeError, Uncertain, type Account, type Message } from '../core/model.ts';
 import { access, profiles, dropProfile, setProfile, rights } from '../core/access.ts';
 import type { Api } from '../interfaces/api.ts';
+import { tells, type Door } from '../modules/activity.ts';
 import { canonical } from '../modules/addresses.ts';
 import { entries, news, preview, type Entry } from '../modules/browse.ts';
 import pkg from '../../package.json' with { type: 'json' };
@@ -28,6 +29,7 @@ const stretch = z.strictObject({
   since: time.optional(),
   until: time.optional(),
   known: z.string().max(64).optional(),
+  reading: z.string().max(64).optional(),
 });
 const list = z.strictObject({ account: id, chats: z.array(id).max(10000) });
 const visits = z.strictObject({ account: id, since: z.record(id, time) });
@@ -38,8 +40,11 @@ const profile = z.strictObject({
   chats: z.record(z.string(), z.array(z.string().min(1)).min(1)),
   permissions: z.array(z.enum(rights)).min(1),
 });
+// Whoever asks from here counts as a person in the activity log.
+const door: Door = { via: 'page' };
 // New RPC operations stay private until deliberately exposed here.
 const allowed = new Set([
+  'activity.list',
   'accounts.add',
   'accounts.configure',
   'accounts.rename',
@@ -72,6 +77,7 @@ const files = new Map([
   ['/admin.js', 'text/javascript'],
   ['/chat.js', 'text/javascript'],
   ['/accounts.js', 'text/javascript'],
+  ['/activity.js', 'text/javascript'],
   ['/feed.js', 'text/javascript'],
   ['/keeping.js', 'text/javascript'],
   ['/outbox.js', 'text/javascript'],
@@ -94,8 +100,32 @@ class Panel {
   born = Date.now();
   pairing = new Pairings();
   media = new Media();
+  // The conversations that were opened here, each one with its line in the activity log.
+  private readings = new Map<string, string>();
   constructor(api: Api) {
     this.api = api;
+  }
+  // What the page does without an operation of its own leaves a line too.
+  private log<T>(op: string, args: Record<string, unknown>, act: () => T | Promise<T>) {
+    return this.api.activity.record(door, 'owner', op, args, act);
+  }
+  // An open conversation asks for its news and its photos by itself, as a part of the reading that opened it.
+  // Without one, this begins another.
+  private async read<T extends object>(
+    reading: unknown,
+    account: unknown,
+    chat: unknown,
+    act: () => T,
+  ): Promise<T & { reading?: string }> {
+    const place = JSON.stringify([account, chat]);
+    if (this.readings.get(String(reading)) === place) return act();
+    const result = await this.log('messages.list', { account, chat }, act);
+    // Only what left a line spares the next ones.
+    if (!tells(result)) return result;
+    const begun = randomUUID();
+    this.readings.set(begun, place);
+    if (this.readings.size > 1000) this.readings.delete(this.readings.keys().next().value!);
+    return { ...result, reading: begun };
   }
   async invoke(op: string, args: Record<string, unknown>) {
     const sessions = this.api.sessions,
@@ -107,13 +137,13 @@ class Panel {
     const named = (key: unknown) => store.accounts().find((a) => keyOf(a) === key)?.id ?? String(key);
     if ('account' in args) args = { ...args, account: named(args.account) };
     // WhatsApp may tell the current address of a conversation while it is open.
-    if (typeof args.account === 'string' && args.chat) {
-      const a = store.account(args.account);
+    const a = store.accounts().find(({ id }) => id === args.account);
+    if (a && args.chat) {
       const current = (chat: unknown) => (typeof chat === 'string' ? canonical(store, a, chat) : chat);
       args = { ...args, chat: Array.isArray(args.chat) ? args.chat.map(current) : current(args.chat) };
     }
     if (allowed.has(op)) {
-      const result = await this.api.call('owner', op, args);
+      const result = await this.api.call('owner', op, args, door);
       if (op === 'chats.browse') {
         const { total, rows } = result as { total: number; rows: Entry[] };
         const a = store.account(String(args.account));
@@ -145,7 +175,11 @@ class Panel {
             ...(item.status === 'folder missing' && { folder: root }),
           })),
           // While it stays the same, nothing else on the page needs to be asked again.
-          change: this.born + ' ' + store.one<{ change: number }>('SELECT total_changes() AS change')!.change,
+          change:
+            this.born +
+            ' ' +
+            (store.one<{ change: number }>('SELECT total_changes() AS change')!.change -
+              this.api.activity.changes),
         };
       case 'chats.news': {
         const { account, since } = visits.parse(args);
@@ -158,8 +192,10 @@ class Panel {
         return chats.map((chat) => ({ id: chat, label: names.get(chat) ?? chat, gone: !names.has(chat) }));
       }
       case 'messages.page': {
-        const { account, chat, ...at } = stretch.parse(args);
-        return this.api.messenger.page(store.account(account), chat, at);
+        const { account, chat, reading, ...at } = stretch.parse(args);
+        return this.read(reading, account, chat, () =>
+          this.api.messenger.page(store.account(account), chat, at),
+        );
       }
       case 'recipient.find': {
         const { account, target } = z.strictObject({ account: z.string(), target: z.string() }).parse(args);
@@ -168,15 +204,20 @@ class Panel {
       case 'web.status':
         return { ...this.api.web!.status(), reserve: store.settings.reserveBytes, free: free(home()) };
       case 'web.stop':
-        return this.api.call('owner', 'web.stop', {});
+        return this.api.call('owner', 'web.stop', {}, door);
       case 'pair.begin':
-        return this.pairing.start(sessions, args);
+        return this.log(op, args, () => this.pairing.start(this.api, args));
       case 'pair.poll':
       case 'pair.answer':
       case 'pair.cancel':
         return this.pairing.apply(op, args);
-      case 'media.ticket':
-        return this.media.issue(sessions, args);
+      case 'media.ticket': {
+        const { reading, ...asked } = args;
+        const issue = () => this.media.issue(sessions, asked);
+        return asked.download === true
+          ? this.log('attachments.download', asked, issue)
+          : this.read(reading, asked.account, asked.chat, issue);
+      }
       case 'profiles.list':
         return profiles()
           .sort()
@@ -189,27 +230,34 @@ class Panel {
         const { name, revision, ...data } = profile.parse(args);
         data.accounts = data.accounts.map(named);
         data.chats = Object.fromEntries(Object.entries(data.chats).map(([a, chats]) => [named(a), chats]));
-        const existing = profiles().includes(name);
-        check(
-          (existing ? hash(JSON.stringify(access(name))) : '') === revision,
-          'Profile changed. Reopen settings.',
-        );
-        if (op === 'profiles.drop') {
-          check(existing, 'Unknown profile.');
-          dropProfile(name);
-        } else {
-          const ids = store.accounts().map((a) => a.id);
-          const gone = [...data.accounts, ...Object.keys(data.chats)].find(
-            (a) => a !== '*' && !ids.includes(a),
-          );
-          check(!gone, 'There is no account ' + gone + '. Leave it out of this profile.');
+        return this.log(op, { name, permissions: data.permissions }, () => {
+          const existing = profiles().includes(name);
           check(
-            data.accounts.includes('*') || Object.keys(data.chats).every((a) => data.accounts.includes(a)),
-            'Review chat restrictions.',
+            (existing ? hash(JSON.stringify(access(name))) : '') === revision,
+            'Profile changed. Reopen settings.',
           );
-          setProfile(name, data);
-        }
-        return {};
+          if (op === 'profiles.drop') {
+            check(existing, 'Unknown profile.');
+            dropProfile(name);
+          } else {
+            const ids = store.accounts().map((a) => a.id),
+              names = (p: Pick<typeof data, 'accounts' | 'chats'>) => [
+                ...p.accounts,
+                ...Object.keys(p.chats),
+              ];
+            const gone = names(data).find((a) => a !== '*' && !ids.includes(a));
+            // A name that the profile did not have is only what somebody typed.
+            const had = !!gone && existing && names(access(name)).includes(gone);
+            check(!had, 'There is no account ' + gone + '. Leave it out of this profile.');
+            check(!gone, 'One of these accounts is no longer here. Reopen settings.');
+            check(
+              data.accounts.includes('*') || Object.keys(data.chats).every((a) => data.accounts.includes(a)),
+              'Review chat restrictions.',
+            );
+            setProfile(name, data);
+          }
+          return {};
+        });
       }
       default:
         throw new PublicError('Unknown operation.');

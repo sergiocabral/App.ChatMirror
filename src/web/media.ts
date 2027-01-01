@@ -14,14 +14,18 @@ const request = z.strictObject({
   download: z.boolean(),
 });
 type Link = z.infer<typeof request> & { until: number; identity: string };
+// What the page shows by itself, as a part of the conversation.
 const inline = /^(image\/(jpeg|png|gif|webp|avif)|audio\/(mpeg|mp4|wav|ogg|webm|aac)|video\/(mp4|webm|ogg))$/;
+const typeOf = ({ mime }: { mime: string }) => mime.split(';')[0].toLowerCase();
 
 export class Media {
   private links = new Map<string, Link>();
   issue(s: Sessions, input: unknown) {
     const args = request.parse(input);
     const a = s.s.account(args.account);
-    check(s.m.message(a, args.chat, args.message).media?.file, 'Attachment unavailable.');
+    const { media } = s.m.message(a, args.chat, args.message);
+    check(media?.file, 'Attachment unavailable.');
+    check(args.download || inline.test(typeOf(media)), 'This file only opens as a download.');
     for (const [id, r] of this.links) if (r.until < Date.now()) this.links.delete(id);
     if (this.links.size >= 256) this.links.delete(this.links.keys().next().value!);
     const path = '/media/' + randomUUID();
@@ -39,7 +43,7 @@ export class Media {
     check(a.identity === cap.identity, 'Account changed.');
     const media = s.m.message(a, cap.chat, cap.message).media;
     check(media?.file, 'Attachment unavailable.');
-    const type = media.mime.split(';')[0].toLowerCase();
+    const type = typeOf(media);
     const download = cap.download || !inline.test(type);
     const name =
       clean(media.name)

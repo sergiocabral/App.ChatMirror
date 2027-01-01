@@ -16,6 +16,17 @@ A single interactive or headless process owns the provider sessions. CLI, gatewa
 
 Use the exact IDs returned by the app, including suffixes, minus signs and case. List and search pages default to 30 rows, with up to 100 per call. Message timestamps are Unix milliseconds. Downloads create a new file and refuse to overwrite an existing one.
 
+### See who used it
+
+```sh
+./bin/chatmirror activity list --limit 10
+./bin/chatmirror activity list --who ai --only readings --account personal-tg
+```
+
+Only the local owner can read the [activity log](./operations.md#activity), and what a program reads or does here leaves a line in it. The answer has `rows`, the latest first, and `next`, which goes in `--before` for the rows after them. A reading that repeats moves its row to the top, so start over to see the latest. `--who` takes `person` or `ai`, and `--only` takes `actions` or `readings`.
+
+Each row tells `who` it was, the way in as `by`, the operation as `op` and as a sentence in `what`, and the `outcome`: `done`, `refused`, `unsure`, `running` or `interrupted`. `at` is the last time and `since` the first one, in Unix milliseconds, and `times` tells how many. `account`, `chat` and `detail` come when there is something to say. A chat that is not in the archive has only its `id`.
+
 ### Read reactions
 
 `messages list` and `messages search` include two optional fields on each original message. The same records are returned by RPC and MCP with existing account, chat and read permissions. Search matches message text, older text versions and file names, and ignores capitals and accents. `from` is the name of the sender where the account knows one, and `senderId` keeps the address. A profile limited to some conversations gets no name that comes from another one. To inspect reactions on a known message, list its chat and select the original ID.
@@ -148,7 +159,7 @@ For a restricted remote client configure the MCP host to start the SSH process. 
 }
 ```
 
-Tool names use underscores, e.g. `messages_list`. Tools are advertised according to the profile permissions at connection time. Reopen the client to refresh the list. For fully trusted local clients, the absolute path to `bin/chatmirror` with `["mcp"]` runs as the unrestricted owner.
+Tool names use underscores, e.g. `messages_list`. Tools are advertised according to the profile permissions at connection time. The [activity log](./operations.md#activity) shows the name that the client gives. Reopen the client to refresh the list. For fully trusted local clients, the absolute path to `bin/chatmirror` with `["mcp"]` runs as the unrestricted owner.
 
 ### Remote files
 
@@ -169,4 +180,4 @@ Remote requests cannot use the owner's `--file` or `--out` shortcuts. The RPC an
 
 `accounts.rename` takes `account` and `newAlias`, then the same arguments and `confirmation` after review. Check `interruptHistory` in the preview. When true, confirmation stops the selected import and schedules synchronization after reconnecting. A change in import state requires a fresh preview. The confirmation expires after five minutes and can only be used once. A successful response includes `renamed: true` and `reconnect` set to `pending` or `not_requested`. Use `accounts.list` to check the connection independently. If the response is lost, check both aliases before retrying.
 
-The operation requires `manage` and full conversation scope on the selected account. Saved explicit grants move to the new alias. `chats.map` is local-owner only. Offline consolidation is unavailable through SSH gateway, RPC or MCP. Refresh IDs with `chats.list` after an owner migration.
+The operation requires `manage` and full conversation scope on the selected account. Saved explicit grants move to the new alias. `chats.map` and `activity.list` are local-owner only. Offline consolidation is unavailable through SSH gateway, RPC or MCP. Refresh IDs with `chats.list` after an owner migration.
